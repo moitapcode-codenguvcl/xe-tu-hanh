@@ -1,4 +1,6 @@
-# ros_gz_bridge configuration for ROS 2 Lyrical + Gazebo Sim 10.5.0 (Jetty)
+# Bridge gi?a Gazebo Sim (gz.msgs.*) v? ROS 2 (sensor_msgs / geometry_msgs / nav_msgs)
+# T?t c? chi?u ??u x?c ??nh r? r?ng: GZ_TO_ROS ho?c ROS_TO_GZ
+
 - ros_topic_name: "/clock"
   gz_topic_name: "/clock"
   ros_type_name: "rosgraph_msgs/msg/Clock"
@@ -39,10 +41,4 @@
   gz_topic_name: "/camera/image_raw"
   ros_type_name: "sensor_msgs/msg/Image"
   gz_type_name: "gz.msgs.Image"
-  direction: GZ_TO_ROS
-
-- ros_topic_name: "/camera/camera_info"
-  gz_topic_name: "/camera/camera_info"
-  ros_type_name: "sensor_msgs/msg/CameraInfo"
-  gz_type_name: "gz.msgs.CameraInfo"
   direction: GZ_TO_ROS
