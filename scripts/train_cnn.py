@@ -9,6 +9,7 @@ import random
 import time
 from typing import Any, Dict, List, Tuple
 
+import sys
 import numpy as np
 from PIL import Image as PILImage
 import torch
@@ -16,49 +17,12 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
 import yaml
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+PKG_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
+if PKG_ROOT not in sys.path:
+    sys.path.insert(0, PKG_ROOT)
 
-class ObstacleCNN(nn.Module):
-    """Compact 3-layer CNN (Conv2d + BatchNorm2d + ReLU + Pool) + FC for 5 obstacle classes.
-
-    Computes 1st and 2nd horizontal spatial derivatives (dx, d2x) inside forward() so the
-    3 convolutional layers can distinguish the smooth curved horizontal shading gradient of
-    cylinders from the flat faces and sharp vertical corner edges of boxes, regardless of color.
-    """
-
-    def __init__(self, num_classes: int = 5) -> None:
-        super().__init__()
-        self.features = nn.Sequential(
-            # Conv Block 1: (9, H, W) -> (48, H/2, W/2)
-            nn.Conv2d(9, 48, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(48),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            # Conv Block 2: (48, H/2, W/2) -> (96, H/4, W/4)
-            nn.Conv2d(48, 96, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(96),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-            # Conv Block 3: (96, H/4, W/4) -> (160, 4, 4)
-            nn.Conv2d(96, 160, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(160),
-            nn.ReLU(inplace=True),
-            nn.AdaptiveAvgPool2d((4, 4)),
-        )
-        self.classifier = nn.Sequential(
-            nn.Flatten(),
-            nn.Dropout(p=0.20),
-            nn.Linear(160 * 4 * 4, 128),
-            nn.ReLU(inplace=True),
-            nn.Linear(128, num_classes),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        dx = torch.zeros_like(x)
-        dx[:, :, :, 1:] = (x[:, :, :, 1:] - x[:, :, :, :-1]) * 12.0
-        d2x = torch.zeros_like(x)
-        d2x[:, :, :, 1:-1] = (x[:, :, :, 2:] - 2.0 * x[:, :, :, 1:-1] + x[:, :, :, :-2]) * 20.0
-        feat_in = torch.cat([x, torch.clamp(dx, -2.0, 2.0), torch.clamp(d2x, -2.0, 2.0)], dim=1)
-        return self.classifier(self.features(feat_in))
+from xe_tu_hanh.classify_obstacle import ObstacleCNN  # noqa: E402
 
 
 class ObstacleImageDataset(Dataset):

@@ -395,7 +395,7 @@ def resolve_scenario(
     min_dead_ends: int = 2,
     start: str = '', start_cell: str = '', start_yaw: str = '', goal: str = '', goal_cell: str = '',
     obstacles: int = 0, obstacle_seed: int = 0, obstacle_types: str = 'box,cylinder,person,vehicle',
-    block_corridor: bool = False, min_passage: float = 0.85, robot_radius: float = 0.20,
+    min_passage: float = 0.85, robot_radius: float = 0.20,
     min_clearance: float = 0.5, grid_res: float = 0.05,
 ) -> Dict:
     """Build a scenario: SDF text + resolved start pose + goal + validation info. Raises ValueError if invalid."""
@@ -404,7 +404,7 @@ def resolve_scenario(
         raise ValueError(f'layout must be room|maze, got "{layout}"')
     obstacles = int(obstacles)
     info: Dict = {'layout': layout, 'seed': int(seed), 'special': int(special), 'obstacles_requested': obstacles,
-                  'obstacle_seed': int(obstacle_seed), 'block_corridor': bool(block_corridor)}
+                  'obstacle_seed': int(obstacle_seed)}
     maze: Optional[Maze] = None
     obstacle_records: List[Dict] = []
 

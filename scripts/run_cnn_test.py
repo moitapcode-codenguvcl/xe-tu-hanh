@@ -27,13 +27,12 @@ from std_msgs.msg import String
 
 import gz.transport
 from gz.msgs.boolean_pb2 import Boolean
-from gz.msgs.pose_pb2 import Pose
 from gz.msgs.pose_v_pb2 import Pose_V
 
-
-def yaw_to_quat(yaw: float) -> Tuple[float, float, float, float]:
-    h = 0.5 * yaw
-    return (0.0, 0.0, math.sin(h), math.cos(h))
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+from world_geometry import yaw_to_quat  # noqa: E402
 
 
 class Step4VerifierNode(Node):
@@ -45,7 +44,7 @@ class Step4VerifierNode(Node):
 
         self.latest_cmd: Twist = Twist()
         self.latest_cmd_wall: float = 0.0
-        self. latest_state: str = ""
+        self.latest_state: str = ""
         self.latest_scan: Optional[LaserScan] = None
         self.latest_odom: Optional[Odometry] = None
         self.latest_annot: Optional[RosImage] = None
@@ -127,7 +126,7 @@ def set_poses_gz(gz_node: gz.transport.Node, pose_list: List[Tuple[str, float, f
 
 
 def main() -> None:
-    pkg_src = os.path.expanduser("~/ros2_ws/src/xe_tu_hanh")
+    pkg_src = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
     results: Dict[str, Any] = {}
 
     subprocess.run(["pkill", "-9", "-f", "[g]z-sim"], check=False)

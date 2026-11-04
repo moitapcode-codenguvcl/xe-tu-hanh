@@ -32,7 +32,6 @@ def _launch_setup(context, *args, **kwargs):
     obstacles_str = LaunchConfiguration('obstacles').perform(context).strip()
     obstacle_seed_str = LaunchConfiguration('obstacle_seed').perform(context).strip()
     obstacle_types_str = LaunchConfiguration('obstacle_types').perform(context).strip()
-    block_corridor_str = LaunchConfiguration('block_corridor').perform(context).strip().lower()
 
     gui_str = LaunchConfiguration('gui').perform(context).lower()
     rviz_str = LaunchConfiguration('rviz').perform(context).lower()
@@ -51,8 +50,6 @@ def _launch_setup(context, *args, **kwargs):
     loops = int(loops_str)
     obstacles = int(obstacles_str)
     obstacle_seed = int(obstacle_seed_str)
-    block_corridor = block_corridor_str in ('true', '1', 'yes')
-    start_yaw_opt = float(start_yaw_str) if start_yaw_str != '' else None
 
     gui = gui_str in ('true', '1', 'yes')
     use_rviz = rviz_str in ('true', '1', 'yes')
@@ -117,7 +114,6 @@ def _launch_setup(context, *args, **kwargs):
             obstacles=obstacles,
             obstacle_seed=obstacle_seed,
             obstacle_types=obstacle_types_str,
-            block_corridor=block_corridor,
         )
         world_xml = sc['sdf']
         scenario_info = sc['info']
@@ -501,11 +497,6 @@ def generate_launch_description():
             'obstacle_types',
             default_value='box,cylinder,person,vehicle',
             description='Comma-separated list of obstacle classes to sample from',
-        ),
-        DeclareLaunchArgument(
-            'block_corridor',
-            default_value='false',
-            description='Allow an obstacle to block one branch of a loop (reserved for Step 6, default false)',
         ),
         DeclareLaunchArgument(
             'gui',

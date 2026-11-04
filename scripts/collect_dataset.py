@@ -39,6 +39,7 @@ from gen_world import (  # noqa: E402
     make_person_xml,
     make_vehicle_xml,
 )
+from world_geometry import yaw_to_quat  # noqa: E402
 
 
 # Full-spectrum training palette (includes golden-brown pillar color, oranges, browns, yellows,
@@ -89,11 +90,6 @@ FINAL_TEST_3033_COLORS: List[Tuple[str, str]] = [
 ]
 
 
-def yaw_to_quat(yaw: float) -> Tuple[float, float, float, float]:
-    half = 0.5 * yaw
-    return (0.0, 0.0, math.sin(half), math.cos(half))
-
-
 def build_collection_world_sdf(
     train_variants: Dict[str, List[Dict[str, Any]]],
     test_variants: Dict[str, List[Dict[str, Any]]],
@@ -101,33 +97,6 @@ def build_collection_world_sdf(
 ) -> str:
     """Build a dedicated collection world matching room.sdf lighting, walls, and floor."""
     models_xml_list: List[str] = []
-
-    # Add 2 golden-brown room pillars (parked outside initially) for 'none' and background variety
-    for p_idx, radius in enumerate([0.22, 0.26], start=1):
-        px = 45.0 + p_idx * 3.0
-        py = 45.0
-        height = 0.60
-        models_xml_list.append(
-            f"""
-    <model name="bg_pillar_{p_idx}">
-      <static>true</static>
-      <pose>{px} {py} -10.0 0 0 0</pose>
-      <link name="link">
-        <visual name="visual">
-          <geometry>
-            <cylinder>
-              <radius>{radius}</radius>
-              <length>{height}</length>
-            </cylinder>
-          </geometry>
-          <material>
-            <ambient>0.75 0.55 0.25 1</ambient>
-            <diffuse>0.75 0.55 0.25 1</diffuse>
-          </material>
-        </visual>
-      </link>
-    </model>"""
-        )
 
     for split_dict in (train_variants, test_variants):
         for cls_name, var_list in split_dict.items():
@@ -535,7 +504,8 @@ def main() -> None:
         n_test = int(args.test_samples)
 
     out_dir = os.path.abspath(args.output_dir)
-    for sub in ["train", "val", "test", "raw_samples"]:
+    sub_dirs = ["test"] if args.test_only else ["train", "val", "test", "raw_samples"]
+    for sub in sub_dirs:
         for c in classes:
             os.makedirs(os.path.join(out_dir, sub, c), exist_ok=True)
 
@@ -610,7 +580,6 @@ def main() -> None:
         print(f"Camera stream active (first stamp={cam_node.latest_stamp:.3f}s). Starting collection...")
 
         active_entity: Optional[Dict[str, Any]] = None
-        active_pillars_in_room = False
 
         def set_scene_poses(
             rx: float,
@@ -620,10 +589,8 @@ def main() -> None:
             ox: float = 0.0,
             oy: float = 0.0,
             oyaw: float = 0.0,
-            show_pillars: bool = False,
-            pillar_poses: Optional[List[Tuple[float, float]]] = None,
         ) -> None:
-            nonlocal active_entity, active_pillars_in_room
+            nonlocal active_entity
             req_v = Pose_V()
 
             # 1. Camera rig pose
@@ -661,26 +628,6 @@ def main() -> None:
                 p_new.orientation.w = oqw
             active_entity = target_var
 
-            # 4. Background pillars (for 'none' class looking at pillars/walls)
-            if show_pillars and pillar_poses:
-                for idx, (px, py) in enumerate(pillar_poses, start=1):
-                    pp = req_v.pose.add()
-                    pp.name = f"bg_pillar_{idx}"
-                    pp.position.x = px
-                    pp.position.y = py
-                    pp.position.z = 0.30
-                    pp.orientation.w = 1.0
-                active_pillars_in_room = True
-            elif active_pillars_in_room:
-                for idx in (1, 2):
-                    pp = req_v.pose.add()
-                    pp.name = f"bg_pillar_{idx}"
-                    pp.position.x = 45.0 + idx * 3.0
-                    pp.position.y = 45.0
-                    pp.position.z = -10.0
-                    pp.orientation.w = 1.0
-                active_pillars_in_room = False
-
             res, rep = gz_node.request("/world/room_world/set_pose_vector", req_v, Pose_V, Boolean, 2000)
             if not res or not rep.data:
                 raise RuntimeError("set_pose_vector service call failed")
@@ -708,7 +655,7 @@ def main() -> None:
                         ryaw = rng.uniform(-math.pi, math.pi)
                         # Rule (Step 5 Part 0): 'none' consists ONLY of walls, floor, room corners, and open space.
                         # Room pillars (bg_pillar) are real cylindrical obstacles and are NEVER labeled 'none'.
-                        set_scene_poses(rx, ry, ryaw, None, show_pillars=False, pillar_poses=[])
+                        set_scene_poses(rx, ry, ryaw, None)
                         dist_val, alpha_val, oyaw_val, var_name = 0.0, 0.0, 0.0, "none_room"
                     else:
                         v_list = variants_dict[cls_name]
@@ -718,7 +665,7 @@ def main() -> None:
                         )
                         oyaw_val = oyaw
                         var_name = var_info["name"]
-                        set_scene_poses(rx, ry, ryaw, var_info, ox, oy, oyaw, show_pillars=False)
+                        set_scene_poses(rx, ry, ryaw, var_info, ox, oy, oyaw)
 
                     raw_rgb = cam_node.wait_for_new_frames(min_new_frames=wait_frames)
                     pil_raw = PILImage.fromarray(raw_rgb)
@@ -735,7 +682,7 @@ def main() -> None:
                     full_path = os.path.join(out_dir, rel_path)
                     pil_resized.save(full_path)
 
-                    if raw_saved_counts[cls_name] < n_raw_save:
+                    if not args.test_only and raw_saved_counts[cls_name] < n_raw_save:
                         raw_path = os.path.join(out_dir, "raw_samples", cls_name, f"raw_{cls_name}_{s_idx:04d}.png")
                         pil_raw.save(raw_path)
                         raw_saved_counts[cls_name] += 1

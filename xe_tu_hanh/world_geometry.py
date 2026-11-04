@@ -18,6 +18,27 @@ import numpy as np
 
 
 # ----------------------------------------------------------------------------------------
+# Angle & Quaternion helpers (shared across nodes and scripts)
+# ----------------------------------------------------------------------------------------
+def normalize_angle(a: float) -> float:
+    """Wrap angle in radians into [-pi, pi]."""
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def yaw_to_quat(yaw: float) -> Tuple[float, float, float, float]:
+    """Convert planar yaw (radians) into quaternion (qx, qy, qz, qw)."""
+    half = 0.5 * yaw
+    return (0.0, 0.0, math.sin(half), math.cos(half))
+
+
+def quat_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
+    """Extract planar yaw (radians) from quaternion (qx, qy, qz, qw)."""
+    siny_cosp = 2.0 * (qw * qz + qx * qy)
+    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
+    return math.atan2(siny_cosp, cosy_cosp)
+
+
+# ----------------------------------------------------------------------------------------
 # SDF -> primitives
 # ----------------------------------------------------------------------------------------
 def _pose6(text: Optional[str]) -> Tuple[float, float, float, float, float, float]:

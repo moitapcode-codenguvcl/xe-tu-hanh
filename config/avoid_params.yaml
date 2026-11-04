@@ -78,3 +78,12 @@ avoid_obstacle:
     vehicle_turn_enter_dist: 0.70
     vehicle_turn_exit_dist: 0.95
     vehicle_motion_speed_thresh: 0.15  # m/s change in front distance between consecutive scans
+
+    # 8. Anti-looping / anti-circling & physical clamp parameters
+    min_alt_turn_clearance: 0.50
+    loop_window_sec: 14.0
+    loop_min_travel_m: 2.20
+    loop_max_net_disp_m: 0.55
+    emerg_reverse_speed: 0.10
+    max_linear_clamp: 0.40
+    max_angular_clamp: 1.50

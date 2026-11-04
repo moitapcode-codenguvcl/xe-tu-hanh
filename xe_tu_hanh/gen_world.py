@@ -789,7 +789,6 @@ def main():
     parser.add_argument('--obstacles', type=int, default=0, help='[maze] obstacles placed inside corridors')
     parser.add_argument('--obstacle-seed', type=int, default=0, help='[maze] seed for obstacle placement')
     parser.add_argument('--obstacle-types', type=str, default='box,cylinder,person,vehicle')
-    parser.add_argument('--block-corridor', action='store_true', help='[maze] reserved for Step 6 (unused now)')
     parser.add_argument('--info-out', type=str, default='', help='write scenario info JSON here')
     parser.add_argument('--preview-out', type=str, default='', help='write top-down preview PNG here')
     args = parser.parse_args()
@@ -817,7 +816,7 @@ def main():
                 rtf=args.rtf, cell_size=args.cell_size, rows=args.rows, cols=args.cols, loops=args.loops,
                 start=args.start, start_cell=args.start_cell, goal=args.goal, goal_cell=args.goal_cell,
                 obstacles=args.obstacles, obstacle_seed=args.obstacle_seed,
-                obstacle_types=args.obstacle_types, block_corridor=args.block_corridor,
+                obstacle_types=args.obstacle_types,
             )
         except ValueError as exc:
             raise SystemExit(f'[gen_world] INVALID SCENARIO: {exc}')

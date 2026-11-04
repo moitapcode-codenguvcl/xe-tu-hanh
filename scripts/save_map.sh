@@ -4,8 +4,9 @@
 
 set -e
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAP_NAME="${1:-room_map}"
-DEFAULT_DIR="$HOME/ros2_ws/src/xe_tu_hanh/maps"
+DEFAULT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)/maps"
 OUT_DIR="${2:-$DEFAULT_DIR}"
 
 mkdir -p "$OUT_DIR"

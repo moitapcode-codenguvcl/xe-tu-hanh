@@ -23,17 +23,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
-
-
-def yaw_to_quat(yaw: float) -> Tuple[float, float, float, float]:
-    half = 0.5 * yaw
-    return (0.0, 0.0, math.sin(half), math.cos(half))
-
-
-def quat_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
-    siny_cosp = 2.0 * (qw * qz + qx * qy)
-    cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
-    return math.atan2(siny_cosp, cosy_cosp)
+from xe_tu_hanh.world_geometry import normalize_angle, quat_to_yaw, yaw_to_quat
 
 
 class GoalManagerNode(Node):
@@ -110,7 +100,7 @@ class GoalManagerNode(Node):
         s = math.sin(-self.start_yaw)
         mx = dx * c - dy * s
         my = dx * s + dy * c
-        myaw = math.atan2(math.sin(wyaw - self.start_yaw), math.cos(wyaw - self.start_yaw))
+        myaw = normalize_angle(wyaw - self.start_yaw)
         return mx, my, myaw
 
     def map_pose_to_world(self, mx: float, my: float, myaw: float = 0.0) -> Tuple[float, float, float]:
@@ -118,7 +108,7 @@ class GoalManagerNode(Node):
         s = math.sin(self.start_yaw)
         wx = self.start_x + mx * c - my * s
         wy = self.start_y + mx * s + my * c
-        wyaw = math.atan2(math.sin(myaw + self.start_yaw), math.cos(myaw + self.start_yaw))
+        wyaw = normalize_angle(myaw + self.start_yaw)
         return wx, wy, wyaw
 
     def _on_goal_pose(self, msg: PoseStamped) -> None:

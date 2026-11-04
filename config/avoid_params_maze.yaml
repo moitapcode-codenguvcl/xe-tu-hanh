@@ -74,6 +74,13 @@ avoid_obstacle:
     vehicle_turn_exit_dist: 0.78
     vehicle_motion_speed_thresh: 0.15
 
-    # 8. Maze Exploration Bias (enabled ONLY in maze layout)
+    # 8. Maze Exploration Bias & Anti-looping parameters
     maze_explore_mode: true
     maze_cell_pitch: 1.40
+    min_alt_turn_clearance: 0.45
+    loop_window_sec: 14.0
+    loop_min_travel_m: 2.20
+    loop_max_net_disp_m: 0.55
+    emerg_reverse_speed: 0.10
+    max_linear_clamp: 0.40
+    max_angular_clamp: 1.50

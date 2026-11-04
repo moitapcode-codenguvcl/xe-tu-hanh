@@ -518,7 +518,8 @@ def run_fault_injection_tests(maps_dir: str) -> Dict:
 
     # Create a temporary bridge config WITHOUT /scan so we can run a dedicated /scan bridge process
     # and kill/restart ONLY the /scan bridge for 5 seconds!
-    pkg_bridge = os.path.expanduser('~/ros2_ws/src/xe_tu_hanh/config/bridge.yaml')
+    pkg_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    pkg_bridge = os.path.join(pkg_root, 'config', 'bridge.yaml')
     with open(pkg_bridge, 'r') as f:
         bridge_entries = yaml.safe_load(f)
     no_scan_entries = [e for e in bridge_entries if e.get('ros_topic_name') != '/scan']
@@ -617,8 +618,10 @@ def main() -> None:
     parser.add_argument('--skip-faults', action='store_true')
     args = parser.parse_args()
 
-    maps_dir = os.path.expanduser('~/ros2_ws/src/xe_tu_hanh/maps')
-    save_script = os.path.expanduser('~/ros2_ws/src/xe_tu_hanh/scripts/save_map.sh')
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    pkg_root = os.path.abspath(os.path.join(script_dir, '..'))
+    maps_dir = os.path.join(pkg_root, 'maps')
+    save_script = os.path.join(script_dir, 'save_map.sh')
 
     rclpy.init()
     try:

@@ -580,7 +580,7 @@ class MazeTrialMonitor(Node):
         self.current_cnn_label: str = 'none'
         self.in_collision: bool = False
         self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self, spin_thread=False)
 
         map_qos = QoSProfile(
             depth=1,

@@ -34,14 +34,16 @@ import time
 from typing import Dict, List, Optional, Set, Tuple
 
 from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 import tf2_ros
+from xe_tu_hanh.world_geometry import normalize_angle, quat_to_yaw
 
 
 VALID_LABELS = {'none', 'box', 'cylinder', 'person', 'vehicle'}
@@ -121,6 +123,15 @@ class AvoidObstacleNode(Node):
         self.declare_parameter('maze_explore_mode', False)
         self.declare_parameter('maze_cell_pitch', 1.40)
 
+        # Anti-looping / anti-circling & physical clamp parameters
+        self.declare_parameter('min_alt_turn_clearance', 0.50)
+        self.declare_parameter('loop_window_sec', 14.0)
+        self.declare_parameter('loop_min_travel_m', 2.20)
+        self.declare_parameter('loop_max_net_disp_m', 0.55)
+        self.declare_parameter('emerg_reverse_speed', 0.10)
+        self.declare_parameter('max_linear_clamp', 0.40)
+        self.declare_parameter('max_angular_clamp', 1.50)
+
         # State machine variables
         self.state: str = 'FORWARD'
         self.state_enter_time: Optional[float] = None
@@ -141,21 +152,23 @@ class AvoidObstacleNode(Node):
         self.last_scan_wall_time: Optional[float] = None
         self.scan_lost_active: bool = False
 
-        # Odom progression history: deque of (sim_time_sec, x, y)
-        self.odom_history: deque = deque(maxlen=200)
+        # Odom progression history: deque of (sim_time_sec, wx, wy, wyaw)
+        self.odom_history: deque = deque(maxlen=250)
         self.current_odom_xy: Optional[Tuple[float, float]] = None
         self.current_odom_yaw: float = 0.0
         self.current_coarse_cell: Optional[Tuple[int, int]] = None
         self.coarse_visit_counts: dict = {}
         self.last_branch_turn_time: float = -10.0
+        self.last_loop_escape_time: float = -20.0
         self.maze_graph_loaded: bool = False
         self.maze_cells_xy: Dict[str, Tuple[float, float]] = {}
         self.maze_adj: Dict[str, List[str]] = {}
         self.maze_start_pose: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.goal_world_xy: Optional[Tuple[float, float]] = None
         self.maze_visited_rc: Set[str] = set()
         self.target_turn_yaw: Optional[float] = None
         self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self, spin_thread=False)
 
         # CNN obstacle class state
         self.raw_class_label: str = 'none'
@@ -167,9 +180,15 @@ class AvoidObstacleNode(Node):
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.state_pub = self.create_publisher(String, '/avoid_state', 10)
 
+        latched_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
         self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, 10)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, 10)
         self.class_sub = self.create_subscription(String, '/obstacle_class', self.on_obstacle_class, 10)
+        self.goal_sub = self.create_subscription(PoseStamped, '/goal', self.on_goal, latched_qos)
 
         watchdog_rate = max(5.0, float(self.get_parameter('watchdog_rate_hz').value))
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
@@ -214,11 +233,7 @@ class AvoidObstacleNode(Node):
 
     @staticmethod
     def _norm_ang(a: float) -> float:
-        while a > math.pi:
-            a -= 2.0 * math.pi
-        while a < -math.pi:
-            a += 2.0 * math.pi
-        return a
+        return normalize_angle(a)
 
     def _ensure_maze_graph(self) -> None:
         if self.maze_graph_loaded:
@@ -230,19 +245,33 @@ class AvoidObstacleNode(Node):
             if os.path.isfile(info_path):
                 with open(info_path, 'r', encoding='utf-8') as f:
                     info = json.load(f)
+                sp = info.get('start_pose') or info.get('start') or {}
+                self.maze_start_pose = (
+                    float(sp.get('x', 0.0)),
+                    float(sp.get('y', 0.0)),
+                    float(sp.get('yaw', 0.0)),
+                )
+                gp = info.get('goal_pose') or info.get('goal')
+                if isinstance(gp, dict) and 'x' in gp and 'y' in gp:
+                    self.goal_world_xy = (float(gp['x']), float(gp['y']))
                 if info.get('layout') == 'maze' and 'cells' in info and 'adjacency' in info:
                     for cell in info['cells']:
                         k = f"{cell['r']},{cell['c']}"
                         self.maze_cells_xy[k] = (float(cell['x']), float(cell['y']))
                     self.maze_adj = {k: list(v) for k, v in info['adjacency'].items()}
-                    sp = info.get('start_pose') or info.get('start') or {}
-                    self.maze_start_pose = (
-                        float(sp.get('x', 0.0)),
-                        float(sp.get('y', 0.0)),
-                        float(sp.get('yaw', 0.0)),
-                    )
         except Exception:
             pass
+
+    def on_goal(self, msg: PoseStamped) -> None:
+        self._ensure_maze_graph()
+        gx = float(msg.pose.position.x)
+        gy = float(msg.pose.position.y)
+        frame = (msg.header.frame_id or 'map').strip()
+        if frame == 'world':
+            self.goal_world_xy = (gx, gy)
+        else:
+            wx, wy, _ = self._odom_to_world(gx, gy, 0.0)
+            self.goal_world_xy = (wx, wy)
 
     def _odom_to_world(self, ox: float, oy: float, oyaw: float) -> Tuple[float, float, float]:
         sx, sy, syaw = self.maze_start_pose
@@ -294,7 +323,18 @@ class AvoidObstacleNode(Node):
         if best_d <= 0.34:
             self.maze_visited_rc.add(best_k)
             if len(self.maze_visited_rc) >= len(self.maze_cells_xy):
-                self.maze_visited_rc = {best_k}
+                # If a goal is known, keep all cells visited except goal cell so BFS heads straight to goal
+                goal_k = None
+                if self.goal_world_xy is not None:
+                    gx, gy = self.goal_world_xy
+                    goal_k = min(
+                        self.maze_cells_xy.keys(),
+                        key=lambda k: math.hypot(gx - self.maze_cells_xy[k][0], gy - self.maze_cells_xy[k][1]),
+                    )
+                if goal_k is not None and goal_k != best_k:
+                    self.maze_visited_rc = set(self.maze_cells_xy.keys()) - {goal_k}
+                else:
+                    self.maze_visited_rc = {best_k}
 
         # BFS from best_k to nearest unvisited cell in maze_adj
         q = deque([(best_k, [])])
@@ -323,15 +363,14 @@ class AvoidObstacleNode(Node):
         x = msg.pose.pose.position.x
         y = msg.pose.pose.position.y
         q = msg.pose.pose.orientation
-        yaw = math.atan2(
-            2.0 * (q.w * q.z + q.x * q.y),
-            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
-        )
+        yaw = quat_to_yaw(q.x, q.y, q.z, q.w)
         self.current_odom_xy = (x, y)
         self.current_odom_yaw = yaw
-        self.odom_history.append((t, x, y))
+        wpose = self._get_world_pose()
+        wx, wy, wyaw = wpose if wpose is not None else (x, y, yaw)
+        self.odom_history.append((t, wx, wy, wyaw))
         pitch = max(0.5, float(self.get_parameter('maze_cell_pitch').value))
-        cell = (int(round(x / pitch)), int(round(y / pitch)))
+        cell = (int(round(wx / pitch)), int(round(wy / pitch)))
         if cell != self.current_coarse_cell:
             self.current_coarse_cell = cell
             self.coarse_visit_counts[cell] = self.coarse_visit_counts.get(cell, 0) + 1
@@ -550,11 +589,26 @@ class AvoidObstacleNode(Node):
                 return chosen
 
         preferred = 1 if left_dist >= right_dist else -1
+        alt_clearance = float(self.get_parameter('min_alt_turn_clearance').value)
+        opposite_dist = right_dist if preferred > 0 else left_dist
+
         if (
             left_dist >= open_dist
             and right_dist >= open_dist
             and preferred == self.turn_dir
             and self.same_turn_streak >= streak_limit
+        ):
+            chosen = -preferred
+            self.same_turn_streak = 1
+            return chosen
+
+        # Anti-circling rule: if the robot has turned in the exact same direction >= (streak_limit + 2)
+        # times in a row (e.g. orbiting a pillar or wall where one side is < open_dist), flip direction
+        # if the opposite side has safe clearance (>= min_alt_turn_clearance).
+        if (
+            preferred == self.turn_dir
+            and self.same_turn_streak >= (streak_limit + 2)
+            and opposite_dist >= alt_clearance
         ):
             chosen = -preferred
             self.same_turn_streak = 1
@@ -574,7 +628,8 @@ class AvoidObstacleNode(Node):
             return False
 
         oldest_x, oldest_y = None, None
-        for t, x, y in self.odom_history:
+        for entry in self.odom_history:
+            t, x, y = entry[0], entry[1], entry[2]
             if (now_sec - t) >= window_sec:
                 oldest_x, oldest_y = x, y
             else:
@@ -583,9 +638,36 @@ class AvoidObstacleNode(Node):
         if oldest_x is None:
             return False
 
-        cx, cy = self.current_odom_xy
-        disp = math.hypot(cx - oldest_x, cy - oldest_y)
+        latest = self.odom_history[-1]
+        disp = math.hypot(latest[1] - oldest_x, latest[2] - oldest_y)
         return disp < min_moved
+
+    def _is_looping_in_window(self, now_sec: float) -> bool:
+        """Detect medium-radius circling / closed-loop oscillation that exceeds the 6s stuck threshold."""
+        if (now_sec - self.last_loop_escape_time) < 10.0 or len(self.odom_history) < 20:
+            return False
+        loop_win = float(self.get_parameter('loop_window_sec').value)
+        min_travel = float(self.get_parameter('loop_min_travel_m').value)
+        max_net_disp = float(self.get_parameter('loop_max_net_disp_m').value)
+
+        pts = [e for e in self.odom_history if (now_sec - e[0]) <= loop_win]
+        if len(pts) < 15 or (pts[-1][0] - pts[0][0]) < (loop_win * 0.85):
+            return False
+
+        path_len = 0.0
+        cum_yaw = 0.0
+        for i in range(1, len(pts)):
+            step = math.hypot(pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2])
+            if step < 0.8:
+                path_len += step
+            cum_yaw += self._norm_ang(pts[i][3] - pts[i - 1][3])
+
+        net_disp = math.hypot(pts[-1][1] - pts[0][1], pts[-1][2] - pts[0][2])
+        if path_len >= min_travel and net_disp < max_net_disp:
+            return True
+        if path_len >= (min_travel * 0.8) and abs(cum_yaw) >= (2.15 * math.pi) and net_disp < (max_net_disp * 1.45):
+            return True
+        return False
 
     def _transition_to(self, new_state: str, now_sec: float, reason: str) -> None:
         if new_state != self.state:
@@ -698,6 +780,18 @@ class AvoidObstacleNode(Node):
                     'RECOVER',
                     now_sec,
                     f'robot stuck in FORWARD (recover #{self.consecutive_recovers})',
+                )
+            elif not person_wait and not vehicle_wait and self._is_looping_in_window(now_sec):
+                self.last_loop_escape_time = now_sec
+                self.odom_history.clear()
+                self.turn_dir = -self.turn_dir if (right_dist if self.turn_dir > 0 else left_dist) >= narrow_dist else (1 if left_dist >= right_dist else -1)
+                self.same_turn_streak = 1
+                self.min_turn_until_time = now_sec + 0.75
+                dir_str = 'LEFT' if self.turn_dir > 0 else 'RIGHT'
+                self._transition_to(
+                    'TURN',
+                    now_sec,
+                    f'loop/circling trajectory detected -> escaping via {dir_str} turn',
                 )
             elif person_wait:
                 target_lin = 0.0
@@ -878,12 +972,13 @@ class AvoidObstacleNode(Node):
                 target_ang = 0.0
 
         # 4. HIGHEST PRIORITY SAFETY LAYER (LiDAR emergency rule)
+        emerg_rev_spd = float(self.get_parameter('emerg_reverse_speed').value)
         if emerg_dist < emerg_stop_dist:
             if target_lin > 0.0:
                 target_lin = 0.0
             if self.state != 'RECOVER':
                 if emerg_dist < (emerg_stop_dist * 0.75) and rear_dist > rear_safe_dist:
-                    target_lin = -0.10
+                    target_lin = -emerg_rev_spd
                 if abs(target_ang) < 0.5:
                     target_ang = self.turn_dir * turn_ang
             sub_status = 'EMERGENCY_BRAKE'
@@ -894,6 +989,8 @@ class AvoidObstacleNode(Node):
         # 5. Smooth velocity commands & clamp to robot limits
         max_lin_acc = float(self.get_parameter('max_linear_accel').value)
         max_ang_acc = float(self.get_parameter('max_angular_accel').value)
+        lin_clamp = float(self.get_parameter('max_linear_clamp').value)
+        ang_clamp = float(self.get_parameter('max_angular_clamp').value)
 
         if target_lin <= 0.0 and emerg_dist < emerg_stop_dist:
             cmd_lin = target_lin
@@ -908,8 +1005,8 @@ class AvoidObstacleNode(Node):
             self.prev_cmd_ang - max_dw, min(self.prev_cmd_ang + max_dw, target_ang)
         )
 
-        cmd_lin = max(-0.4, min(0.4, cmd_lin))
-        cmd_ang = max(-1.5, min(1.5, cmd_ang))
+        cmd_lin = max(-lin_clamp, min(lin_clamp, cmd_lin))
+        cmd_ang = max(-ang_clamp, min(ang_clamp, cmd_ang))
 
         self.prev_cmd_lin = cmd_lin
         self.prev_cmd_ang = cmd_ang
