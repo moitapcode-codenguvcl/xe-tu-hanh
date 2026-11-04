@@ -1,0 +1,55 @@
+{
+  "accuracy": 94.6,
+  "per_class_recall_pct": {
+    "none": 100.0,
+    "box": 88.0,
+    "cylinder": 93.0,
+    "person": 97.0,
+    "vehicle": 95.0
+  },
+  "min_class_recall_pct": 88.0,
+  "confusion": [
+    [
+      100,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      88,
+      5,
+      0,
+      7
+    ],
+    [
+      0,
+      6,
+      93,
+      0,
+      1
+    ],
+    [
+      0,
+      1,
+      2,
+      97,
+      0
+    ],
+    [
+      0,
+      2,
+      1,
+      2,
+      95
+    ]
+  ],
+  "classes": [
+    "none",
+    "box",
+    "cylinder",
+    "person",
+    "vehicle"
+  ]
+}

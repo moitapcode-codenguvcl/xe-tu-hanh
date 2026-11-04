@@ -1,0 +1,79 @@
+avoid_obstacle:
+  ros__parameters:
+    use_sim_time: true
+
+    # 1. Robot & LiDAR geometry (same physical robot model.sdf)
+    lidar_offset_x: 0.0
+    front_edge_offset: 0.16
+    side_edge_offset: 0.12
+    rear_edge_offset: 0.15
+
+    # 2. Scan preprocessing & sector angles (tuned for 1.25m corridors & 0.85m passages)
+    scan_range_min: 0.05
+    scan_range_max: 12.0
+    front_angle_deg: 24.0
+    side_angle_min_deg: 24.0
+    side_angle_max_deg: 100.0
+    rear_angle_deg: 145.0
+    emergency_angle_deg: 60.0
+
+    # 3. Velocity & acceleration limits
+    max_linear_speed: 0.40
+    min_linear_speed: 0.12
+    turn_angular_speed: 1.05
+    turn_linear_speed: 0.0
+    max_linear_accel: 1.00
+    max_angular_accel: 4.50
+
+    # 4. State Machine & Safety thresholds tuned for 1.25 m corridors and dead-ends
+    emergency_stop_dist: 0.17
+    rear_safe_dist: 0.18
+    both_sides_narrow_dist: 0.22
+    side_repel_dist: 0.52
+    side_repel_gain: 1.05
+    both_sides_open_dist: 0.62
+    same_turn_streak_limit: 2
+
+    # 5. RECOVER state parameters
+    max_turn_duration_sec: 5.0
+    stuck_window_sec: 5.5
+    stuck_min_moved_m: 0.18
+    recover_backup_speed: 0.18
+    recover_backup_duration_sec: 1.0
+    recover_turn_speed: 1.25
+    recover_turn_duration_sec: 1.35
+    max_consecutive_recovers: 5
+
+    # 6. Scan watchdog
+    scan_timeout: 0.50
+    watchdog_rate_hz: 20.0
+
+    # 7. CNN Obstacle Class behavior in maze corridors
+    class_timeout_sec: 1.0
+    min_confidence: 0.60
+
+    none_slowdown_dist: 0.90
+    none_turn_enter_dist: 0.40
+    none_turn_exit_dist: 0.68
+
+    box_slowdown_dist: 0.95
+    box_turn_enter_dist: 0.42
+    box_turn_exit_dist: 0.70
+
+    cylinder_slowdown_dist: 0.95
+    cylinder_turn_enter_dist: 0.42
+    cylinder_turn_exit_dist: 0.70
+
+    person_slowdown_dist: 1.85
+    person_turn_enter_dist: 0.72
+    person_turn_exit_dist: 0.88
+    person_stop_dist: 0.45
+
+    vehicle_slowdown_dist: 1.40
+    vehicle_turn_enter_dist: 0.58
+    vehicle_turn_exit_dist: 0.78
+    vehicle_motion_speed_thresh: 0.15
+
+    # 8. Maze Exploration Bias (enabled ONLY in maze layout)
+    maze_explore_mode: true
+    maze_cell_pitch: 1.40

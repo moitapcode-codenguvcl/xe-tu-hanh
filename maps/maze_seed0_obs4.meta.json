@@ -1,0 +1,18 @@
+{
+  "layout": "maze",
+  "seed": 0,
+  "obstacles": 4,
+  "obstacle_seed": 3,
+  "start_cell": "0,0",
+  "goal_cell": "5,5",
+  "start_pose_world": {
+    "x": -3.499999999999999,
+    "y": -3.499999999999999,
+    "yaw": 1.5707963267948966
+  },
+  "goal_pose_world": {
+    "x": 3.5,
+    "y": 3.5
+  },
+  "shortest_path_length_m": 13.39
+}

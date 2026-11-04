@@ -1,0 +1,22 @@
+maze_generator:
+  ros__parameters:
+    layout: "room"                # Default layout ("room" | "maze")
+    rows: 6                       # Grid rows for maze
+    cols: 6                       # Grid cols for maze
+    cell_size: 1.40               # Pitch between cell centers (m) -> 8.4x8.4m total
+    wall_thickness: 0.15          # Wall thickness (m) -> clear corridor = 1.25m
+    wall_height: 0.80             # Wall height (m)
+    min_corridor_width: 1.20      # Minimum allowed clear corridor width (m)
+    loops: 4                      # Number of internal walls broken to form SLAM loops
+    max_straight_cells: 3         # Limit featureless straight corridor runs (3 * 1.4 = 4.2m)
+    min_pose_clearance: 0.50      # Minimum clearance from start/goal to walls/obstacles (m)
+    min_passage_width: 0.85       # Minimum clear passage beside corridor obstacle (m)
+    robot_inflate_radius: 0.20    # Disk inflation radius for reachability & shortest path (m)
+    grid_resolution: 0.05         # Ground truth & BFS grid resolution (m/cell)
+
+goal_manager:
+  ros__parameters:
+    use_sim_time: true
+    marker_scale_xy: 0.28
+    marker_height_z: 0.45
+    republish_period_sec: 1.0

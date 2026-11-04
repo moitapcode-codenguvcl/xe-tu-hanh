@@ -1,0 +1,77 @@
+{
+  "classes": [
+    "none",
+    "box",
+    "cylinder",
+    "person",
+    "vehicle"
+  ],
+  "image_size": 64,
+  "num_parameters": 512661,
+  "model_size_bytes": 2061229,
+  "model_size_kb": 2012.92,
+  "best_epoch": 45,
+  "train_time_sec": 293.27,
+  "train_accuracy": 99.25,
+  "val_accuracy": 97.0,
+  "test_accuracy": 96.6,
+  "test_confusion_matrix": [
+    [
+      100,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      90,
+      5,
+      0,
+      5
+    ],
+    [
+      0,
+      2,
+      98,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      100,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      5,
+      95
+    ]
+  ],
+  "confused_pairs_on_test": [
+    {
+      "true_class": "box",
+      "pred_class": "cylinder",
+      "count": 5
+    },
+    {
+      "true_class": "box",
+      "pred_class": "vehicle",
+      "count": 5
+    },
+    {
+      "true_class": "vehicle",
+      "pred_class": "person",
+      "count": 5
+    },
+    {
+      "true_class": "cylinder",
+      "pred_class": "box",
+      "count": 2
+    }
+  ]
+}

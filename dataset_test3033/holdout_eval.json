@@ -1,0 +1,143 @@
+{
+  "accuracy": 97.2,
+  "per_class_recall_pct": {
+    "none": 100.0,
+    "box": 93.0,
+    "cylinder": 98.0,
+    "person": 100.0,
+    "vehicle": 95.0
+  },
+  "min_class_recall_pct": 93.0,
+  "confusion": [
+    [
+      100,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      93,
+      5,
+      0,
+      2
+    ],
+    [
+      0,
+      2,
+      98,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      100,
+      0
+    ],
+    [
+      0,
+      4,
+      0,
+      1,
+      95
+    ]
+  ],
+  "classes": [
+    "none",
+    "box",
+    "cylinder",
+    "person",
+    "vehicle"
+  ],
+  "grayscale_accuracy": 97.4,
+  "grayscale_per_class_recall_pct": {
+    "none": 100.0,
+    "box": 94.0,
+    "cylinder": 97.0,
+    "person": 100.0,
+    "vehicle": 96.0
+  },
+  "grayscale_confusion": [
+    [
+      100,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      94,
+      3,
+      0,
+      2
+    ],
+    [
+      0,
+      3,
+      97,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      100,
+      0
+    ],
+    [
+      0,
+      3,
+      0,
+      1,
+      96
+    ]
+  ],
+  "hue_rotated_accuracies": {
+    "hue_90deg": 97.4,
+    "hue_180deg": 97.4,
+    "hue_270deg": 97.2
+  },
+  "hue_rotated_mean_accuracy": 97.33,
+  "hue_180_confusion": [
+    [
+      100,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      92,
+      6,
+      0,
+      2
+    ],
+    [
+      0,
+      1,
+      99,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      100,
+      0
+    ],
+    [
+      0,
+      3,
+      0,
+      1,
+      96
+    ]
+  ]
+}

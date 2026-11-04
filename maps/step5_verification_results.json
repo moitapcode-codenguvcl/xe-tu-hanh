@@ -1,0 +1,841 @@
+{
+  "test1_room_hashes": {
+    "all_match": true,
+    "seeds": {
+      "0": {
+        "sha256": "4ade3b3023c41bf94d912d622f1ece03669c76e3ce899dcdcbbf365fd13a9ca7",
+        "expected_prefix": "4ade3b3023c41bf9",
+        "match": true
+      },
+      "1": {
+        "sha256": "88dc25d5f597392c76364f78bbc9d06d880c258dcb05a4e52327e450dd06c4b2",
+        "expected_prefix": "88dc25d5f597392c",
+        "match": true
+      },
+      "7": {
+        "sha256": "77c30633ad48ef4b065f4bf805159083c662d62278ea5ed557d5c0fcd1185f5a",
+        "expected_prefix": "77c30633ad48ef4b",
+        "match": true
+      },
+      "42": {
+        "sha256": "5ce8f90f08d2210c6b1f80d27ef9cf0af679db0d735b31d771ae583da640afcf",
+        "expected_prefix": "5ce8f90f08d2210c",
+        "match": true
+      }
+    }
+  },
+  "test2_maze_generation": {
+    "seeds": {
+      "0": {
+        "seed": 0,
+        "sha256": "b32d0bfe51b4a101a01ef9a7f4daaf7d1a84a8d3a3e05748b7f61f4ad6e9b2b3",
+        "deterministic_match": true,
+        "rows": 6,
+        "cols": 6,
+        "cell_size_m": 1.4,
+        "wall_thickness_m": 0.15,
+        "corridor_clear_width_m": 1.25,
+        "corridor_ge_1_2m": true,
+        "reachable_cells": "36/36",
+        "no_isolated_cells": true,
+        "loops_created": 4,
+        "num_dead_ends": 2,
+        "dead_ends": [
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "max_straight_cells": 2,
+        "max_straight_corridor_m": 2.8,
+        "start_pose": {
+          "x": -3.499999999999999,
+          "y": -3.499999999999999,
+          "yaw": 1.5707963267948966
+        },
+        "goal_pose": {
+          "x": 3.5,
+          "y": 3.5
+        },
+        "shortest_path_length_m": 13.073,
+        "shortest_path_grid8_m": 13.443,
+        "shortest_path_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            5,
+            5
+          ]
+        ],
+        "preview_png": "maps/maze_seed0_preview.png",
+        "ground_truth_pgm": "maps/ground_truth_maze_seed0.pgm",
+        "ground_truth_yaml": "maps/ground_truth_maze_seed0.yaml"
+      },
+      "1": {
+        "seed": 1,
+        "sha256": "cfbc5f62f64490dea6d9535ccfb01c4f425bbd4487785df2168ba62fe7d8bd97",
+        "deterministic_match": true,
+        "rows": 6,
+        "cols": 6,
+        "cell_size_m": 1.4,
+        "wall_thickness_m": 0.15,
+        "corridor_clear_width_m": 1.25,
+        "corridor_ge_1_2m": true,
+        "reachable_cells": "36/36",
+        "no_isolated_cells": true,
+        "loops_created": 4,
+        "num_dead_ends": 5,
+        "dead_ends": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            3,
+            3
+          ]
+        ],
+        "max_straight_cells": 2,
+        "max_straight_corridor_m": 2.8,
+        "start_pose": {
+          "x": -3.499999999999999,
+          "y": -3.499999999999999,
+          "yaw": 1.5707963267948966
+        },
+        "goal_pose": {
+          "x": 3.5,
+          "y": 3.5
+        },
+        "shortest_path_length_m": 10.815,
+        "shortest_path_grid8_m": 11.305,
+        "shortest_path_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            5,
+            5
+          ]
+        ],
+        "preview_png": "maps/maze_seed1_preview.png",
+        "ground_truth_pgm": "maps/ground_truth_maze_seed1.pgm",
+        "ground_truth_yaml": "maps/ground_truth_maze_seed1.yaml"
+      },
+      "7": {
+        "seed": 7,
+        "sha256": "d94cea4329afc2b7bc8ca587f1f12c2d3142f236c2c747f857b9e05e46347fa5",
+        "deterministic_match": true,
+        "rows": 6,
+        "cols": 6,
+        "cell_size_m": 1.4,
+        "wall_thickness_m": 0.15,
+        "corridor_clear_width_m": 1.25,
+        "corridor_ge_1_2m": true,
+        "reachable_cells": "36/36",
+        "no_isolated_cells": true,
+        "loops_created": 4,
+        "num_dead_ends": 3,
+        "dead_ends": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "max_straight_cells": 2,
+        "max_straight_corridor_m": 2.8,
+        "start_pose": {
+          "x": -3.499999999999999,
+          "y": -3.499999999999999,
+          "yaw": 0.0
+        },
+        "goal_pose": {
+          "x": 3.5,
+          "y": 3.5
+        },
+        "shortest_path_length_m": 11.515,
+        "shortest_path_grid8_m": 11.833,
+        "shortest_path_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            5,
+            5
+          ]
+        ],
+        "preview_png": "maps/maze_seed7_preview.png",
+        "ground_truth_pgm": "maps/ground_truth_maze_seed7.pgm",
+        "ground_truth_yaml": "maps/ground_truth_maze_seed7.yaml"
+      }
+    },
+    "seed0_obs4_preview_png": "maps/maze_seed0_obs4_preview.png",
+    "seed0_obs4_obstacles": [
+      {
+        "name": "obstacle_vehicle_1",
+        "type": "vehicle",
+        "cell": [
+          3,
+          5
+        ],
+        "x": 3.075,
+        "y": 0.7,
+        "yaw": 1.571,
+        "along_m": 0.865,
+        "width_m": 0.4,
+        "scales": [
+          0.961,
+          0.776,
+          1.013
+        ],
+        "far_lane_m": 0.85
+      },
+      {
+        "name": "obstacle_cyl_2",
+        "type": "cylinder",
+        "cell": [
+          1,
+          0
+        ],
+        "x": -3.075,
+        "y": -2.1,
+        "yaw": 1.571,
+        "along_m": 0.4,
+        "width_m": 0.4,
+        "scales": [
+          0.952,
+          0.908,
+          0.988
+        ],
+        "far_lane_m": 0.85
+      },
+      {
+        "name": "obstacle_box_3",
+        "type": "box",
+        "cell": [
+          0,
+          3
+        ],
+        "x": 0.7,
+        "y": -3.079,
+        "yaw": 0.0,
+        "along_m": 0.406,
+        "width_m": 0.325,
+        "scales": [
+          0.967,
+          0.929,
+          0.926
+        ],
+        "far_lane_m": 0.884
+      },
+      {
+        "name": "obstacle_person_4",
+        "type": "person",
+        "cell": [
+          4,
+          4
+        ],
+        "x": 2.525,
+        "y": 2.1,
+        "yaw": 0.353,
+        "along_m": 0.4,
+        "width_m": 0.4,
+        "scales": [
+          0.959,
+          0.908,
+          0.947
+        ],
+        "far_lane_m": 0.85
+      }
+    ],
+    "seed0_obs4_shortest_path_m": 13.39,
+    "narrow_corridor_rejected": true,
+    "narrow_corridor_error": "Corridor clear width 1.150 m (= cell_size 1.3 - wall_thickness 0.15) is below the required minimum 1.2 m. Increase cell_size.",
+    "invalid_start_rejected": true,
+    "invalid_start_error": "start (0.000,0.000) is only -0.075 m from a wall/obstacle (need >= 0.5 m)"
+  },
+  "test3_and_7_spawn_and_goal_manager": {
+    "spawn_cases": [
+      {
+        "case": "case1_cell_mode_seed0",
+        "expected_start_world": {
+          "x": -3.499999999999999,
+          "y": -3.499999999999999,
+          "yaw_rad": 1.5707963267948966
+        },
+        "measured_gz_pose": {
+          "x": -3.5,
+          "y": -3.5,
+          "yaw_rad": 1.5708
+        },
+        "spawn_pos_err_cm": 0.0,
+        "spawn_yaw_err_deg": 0.0,
+        "spawn_pass": true,
+        "initial_odom_xy": [
+          0.0,
+          -0.0
+        ],
+        "tf_world_to_map": "- Translation: [-3.500, -3.500, 0.000] - Rotation: in RPY (radian) [0.000, -0.000, 1.571] - Rotation: in RPY (degree) [0.000, -0.000, 90.000] - Translation: [-3.500, -3.500, 0.000] - Rotation: in RPY (radian) [0.000, -0.000, 1.571] - Rotation: in RPY (degree) [0.000, -0.000, 90.000]",
+        "expected_goal_world": {
+          "x": 3.5,
+          "y": 3.5
+        },
+        "expected_goal_map": {
+          "x": 7.0,
+          "y": -7.0
+        },
+        "measured_goal_map": {
+          "x": 7.0,
+          "y": -7.0
+        },
+        "goal_map_err_cm": 0.0,
+        "goal_frame_id": "map",
+        "markers_count": 2
+      },
+      {
+        "case": "case2_cell_nonzero_yaw",
+        "expected_start_world": {
+          "x": 0.7000000000000002,
+          "y": -0.6999999999999993,
+          "yaw_rad": 1.5708
+        },
+        "measured_gz_pose": {
+          "x": 0.7,
+          "y": -0.7,
+          "yaw_rad": 1.5708
+        },
+        "spawn_pos_err_cm": 0.0,
+        "spawn_yaw_err_deg": 0.0,
+        "spawn_pass": true,
+        "initial_odom_xy": [
+          -0.0,
+          -0.0
+        ],
+        "tf_world_to_map": "- Translation: [0.700, -0.700, 0.000] - Rotation: in RPY (radian) [0.000, -0.000, 1.571] - Rotation: in RPY (degree) [0.000, -0.000, 90.000] - Translation: [0.700, -0.700, 0.000] - Rotation: in RPY (radian) [0.000, -0.000, 1.571] - Rotation: in RPY (degree) [0.000, -0.000, 90.000]",
+        "expected_goal_world": {
+          "x": -3.499999999999999,
+          "y": 3.5
+        },
+        "expected_goal_map": {
+          "x": 4.2,
+          "y": 4.2
+        },
+        "measured_goal_map": {
+          "x": 4.2,
+          "y": 4.2
+        },
+        "goal_map_err_cm": 0.0,
+        "goal_frame_id": "map",
+        "markers_count": 2
+      },
+      {
+        "case": "case3_world_coords_yaw",
+        "expected_start_world": {
+          "x": -2.1,
+          "y": 2.1,
+          "yaw_rad": -0.7854
+        },
+        "measured_gz_pose": {
+          "x": -2.1,
+          "y": 2.1,
+          "yaw_rad": -0.7854
+        },
+        "spawn_pos_err_cm": 0.0,
+        "spawn_yaw_err_deg": 0.0,
+        "spawn_pass": true,
+        "initial_odom_xy": [
+          -0.0,
+          0.0
+        ],
+        "tf_world_to_map": "- Translation: [-2.100, 2.100, 0.000] - Rotation: in RPY (radian) [0.000, 0.000, -0.785] - Rotation: in RPY (degree) [0.000, 0.000, -45.000] - Translation: [-2.100, 2.100, 0.000] - Rotation: in RPY (radian) [0.000, 0.000, -0.785] - Rotation: in RPY (degree) [0.000, 0.000, -45.000]",
+        "expected_goal_world": {
+          "x": 2.1,
+          "y": -2.1
+        },
+        "expected_goal_map": {
+          "x": 5.9397,
+          "y": 0.0
+        },
+        "measured_goal_map": {
+          "x": 5.9397,
+          "y": 0.0
+        },
+        "goal_map_err_cm": 0.0,
+        "goal_frame_id": "map",
+        "markers_count": 2
+      }
+    ],
+    "goal_manager_dynamic_test": {
+      "late_subscriber_transient_local_ok": true,
+      "rviz_2d_goal_pose_update_ok": true,
+      "update_latency_sec": 0.0012,
+      "updated_goal_map_xy": [
+        1.25,
+        -0.85
+      ]
+    }
+  },
+  "test4_and_5_maze_slam": {
+    "seed0": {
+      "seed": 0,
+      "start_cell": "0,0",
+      "goal_cell": "5,5",
+      "start_pose_world": {
+        "x": -3.499999999999999,
+        "y": -3.499999999999999,
+        "yaw": 1.5707963267948966
+      },
+      "goal_pose_world": {
+        "x": 3.5,
+        "y": 3.5
+      },
+      "obstacles_count": 0,
+      "cnn_enabled": false,
+      "sim_duration_sec": 140.0,
+      "measured_rtf": 1.05,
+      "collisions": 0,
+      "min_true_edge_dist_m": 0.218,
+      "min_scan_edge_dist_m": 0.225,
+      "total_distance_m": 43.01,
+      "cells_visited": "31/36",
+      "cells_visited_pct": 86.11,
+      "recover_count": 0,
+      "max_stuck_sec": 0.32,
+      "pose_graph_nodes": 243,
+      "pose_graph_edges": 282,
+      "loop_closures": 40,
+      "cnn_class_counts": {},
+      "cnn_avoid_events_sample": [
+        {
+          "sim_t": 6.54,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.74m)"
+        },
+        {
+          "sim_t": 11.74,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.65m)"
+        },
+        {
+          "sim_t": 17.34,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.57m)"
+        },
+        {
+          "sim_t": 23.24,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.67m)"
+        },
+        {
+          "sim_t": 27.35,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.68m)"
+        },
+        {
+          "sim_t": 31.84,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.74m)"
+        },
+        {
+          "sim_t": 35.84,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.76m)"
+        },
+        {
+          "sim_t": 44.54,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.61m)"
+        },
+        {
+          "sim_t": 53.24,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.62m)"
+        },
+        {
+          "sim_t": 59.54,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.40m)"
+        },
+        {
+          "sim_t": 66.84,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.83m)"
+        },
+        {
+          "sim_t": 72.84,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.61m)"
+        }
+      ],
+      "comparison_png": "maps/maze_seed0_slam_vs_gt.png",
+      "map_size_px": "205x202",
+      "wall_recall_pct": 95.09,
+      "outlier_pct": 9.85,
+      "mean_wall_err_m": 0.0736,
+      "wall_skew_deg": 1.364,
+      "wall_thickness_m": 0.129,
+      "corridor_area_scanned_pct": 97.24,
+      "false_loop_closure_detected": true,
+      "saved_map_prefix": "maps/maze_seed0",
+      "saved_files_exist": true,
+      "map_server_reload_ok": true
+    },
+    "seed7": {
+      "seed": 7,
+      "start_cell": "1,1",
+      "goal_cell": "5,4",
+      "start_pose_world": {
+        "x": -2.0999999999999996,
+        "y": -2.0999999999999996,
+        "yaw": 0.0
+      },
+      "goal_pose_world": {
+        "x": 2.1000000000000005,
+        "y": 3.5
+      },
+      "obstacles_count": 0,
+      "cnn_enabled": false,
+      "sim_duration_sec": 140.0,
+      "measured_rtf": 1.18,
+      "collisions": 0,
+      "min_true_edge_dist_m": 0.286,
+      "min_scan_edge_dist_m": 0.258,
+      "total_distance_m": 41.92,
+      "cells_visited": "28/36",
+      "cells_visited_pct": 77.78,
+      "recover_count": 0,
+      "max_stuck_sec": 0.46,
+      "pose_graph_nodes": 232,
+      "pose_graph_edges": 271,
+      "loop_closures": 40,
+      "cnn_class_counts": {},
+      "cnn_avoid_events_sample": [
+        {
+          "sim_t": 10.01,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.75m)"
+        },
+        {
+          "sim_t": 15.21,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.94m)"
+        },
+        {
+          "sim_t": 19.41,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.69m)"
+        },
+        {
+          "sim_t": 31.71,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.75m)"
+        },
+        {
+          "sim_t": 37.21,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.67m)"
+        },
+        {
+          "sim_t": 41.71,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.67m)"
+        },
+        {
+          "sim_t": 46.22,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.61m)"
+        },
+        {
+          "sim_t": 50.53,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.72m)"
+        },
+        {
+          "sim_t": 61.91,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.72m)"
+        },
+        {
+          "sim_t": 67.11,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.90m)"
+        },
+        {
+          "sim_t": 75.01,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.71m)"
+        },
+        {
+          "sim_t": 79.91,
+          "cnn_class": "none",
+          "state": "TURN (class=none, F=0.69m)"
+        }
+      ],
+      "comparison_png": "maps/maze_seed7_slam_vs_gt.png",
+      "map_size_px": "200x170",
+      "wall_recall_pct": 96.26,
+      "outlier_pct": 0.11,
+      "mean_wall_err_m": 0.0341,
+      "wall_skew_deg": 0.384,
+      "wall_thickness_m": 0.091,
+      "corridor_area_scanned_pct": 94.0,
+      "false_loop_closure_detected": false,
+      "saved_map_prefix": "maps/maze_seed7",
+      "saved_files_exist": true,
+      "map_server_reload_ok": true
+    }
+  },
+  "test6_maze_obstacles_cnn_slam": {
+    "seed": 0,
+    "start_cell": "0,0",
+    "goal_cell": "5,5",
+    "start_pose_world": {
+      "x": -3.499999999999999,
+      "y": -3.499999999999999,
+      "yaw": 1.5707963267948966
+    },
+    "goal_pose_world": {
+      "x": 3.5,
+      "y": 3.5
+    },
+    "obstacles_count": 4,
+    "cnn_enabled": true,
+    "sim_duration_sec": 120.0,
+    "measured_rtf": 0.99,
+    "collisions": 0,
+    "min_true_edge_dist_m": 0.186,
+    "min_scan_edge_dist_m": 0.172,
+    "total_distance_m": 34.5,
+    "cells_visited": "24/36",
+    "cells_visited_pct": 66.67,
+    "recover_count": 0,
+    "max_stuck_sec": 0.34,
+    "pose_graph_nodes": 102,
+    "pose_graph_edges": 116,
+    "loop_closures": 15,
+    "cnn_class_counts": {
+      "cylinder": 30,
+      "none": 236,
+      "box": 28,
+      "person": 9,
+      "vehicle": 8
+    },
+    "cnn_avoid_events_sample": [
+      {
+        "sim_t": 7.81,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.75m)"
+      },
+      {
+        "sim_t": 9.01,
+        "cnn_class": "box",
+        "state": "FORWARD (class=box, F=1.88m)"
+      },
+      {
+        "sim_t": 12.62,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.67m)"
+      },
+      {
+        "sim_t": 17.8,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.61m)"
+      },
+      {
+        "sim_t": 23.41,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.65m)"
+      },
+      {
+        "sim_t": 29.01,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.39m)"
+      },
+      {
+        "sim_t": 30.11,
+        "cnn_class": "box",
+        "state": "FORWARD (class=box, F=1.64m)"
+      },
+      {
+        "sim_t": 32.51,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.78m)"
+      },
+      {
+        "sim_t": 37.91,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.74m)"
+      },
+      {
+        "sim_t": 46.31,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.63m)"
+      },
+      {
+        "sim_t": 54.91,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.63m)"
+      },
+      {
+        "sim_t": 61.01,
+        "cnn_class": "none",
+        "state": "TURN (class=none, F=0.40m)"
+      }
+    ],
+    "comparison_png": "maps/maze_seed0_obs4_slam_vs_gt.png",
+    "map_size_px": "185x218",
+    "wall_recall_pct": 93.44,
+    "outlier_pct": 2.23,
+    "mean_wall_err_m": 0.0662,
+    "wall_skew_deg": 1.086,
+    "wall_thickness_m": 0.102,
+    "corridor_area_scanned_pct": 90.93,
+    "false_loop_closure_detected": false,
+    "saved_map_prefix": "maps/maze_seed0_obs4",
+    "saved_files_exist": true,
+    "map_server_reload_ok": true
+  }
+}

@@ -1,0 +1,944 @@
+#!/usr/bin/env python3
+"""
+Node A: Obstacle Avoidance State Machine (FORWARD, TURN, RECOVER) for xe_tu_hanh.
+
+Subscribes:
+  - /scan (sensor_msgs/msg/LaserScan): 2D LiDAR 360 deg at 10 Hz.
+  - /odom (nav_msgs/msg/Odometry): Robot odometry for stuck detection.
+  - /obstacle_class (std_msgs/msg/String): CNN obstacle classification in unified format:
+        "label:confidence"  (e.g., "person:0.93", "box:0.85", "none:1.0")
+        Valid labels: {none, box, cylinder, person, vehicle}
+        - confidence < min_confidence (0.6) -> treated as generic static obstacle ("box").
+        - No message within class_timeout_sec (1.0 s) -> treated as "none".
+
+Publishes:
+  - /cmd_vel (geometry_msgs/msg/Twist): Velocity command at scan rate (10 Hz) + watchdog stop.
+  - /avoid_state (std_msgs/msg/String): Current state string for RViz/terminal monitoring.
+
+Architectural Limitations (CNN + LiDAR coupling):
+  - Whole-image classification without object localization: Node B (ObstacleCNN) classifies
+    the entire camera image without bounding-box or depth localization.
+  - Nearest-obstacle association assumption: Node A assumes the closest obstacle detected
+    in the front LiDAR sector ([-32 deg, +32 deg]) is the same object seen by the CNN in
+    the front camera's 60-deg FOV. When two objects are side-by-side or at different depths
+    within the front FOV (e.g., a low box closer than a person), Node A applies the CNN
+    class thresholds to the nearest LiDAR distance.
+"""
+
+from collections import deque
+import json
+import math
+import os
+import statistics
+import time
+from typing import Dict, List, Optional, Set, Tuple
+
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.clock import Clock, ClockType
+from rclpy.node import Node
+from sensor_msgs.msg import LaserScan
+from std_msgs.msg import String
+import tf2_ros
+
+
+VALID_LABELS = {'none', 'box', 'cylinder', 'person', 'vehicle'}
+
+
+class AvoidObstacleNode(Node):
+    """3-state obstacle avoidance state machine with CNN class modulation, LiDAR safety layer, and scan watchdog."""
+
+    def __init__(self) -> None:
+        super().__init__('avoid_obstacle')
+
+        # 1. Declare all parameters (loaded from config/avoid_params.yaml, no hard-coding)
+        self.declare_parameter('lidar_offset_x', 0.0)
+        self.declare_parameter('front_edge_offset', 0.16)
+        self.declare_parameter('side_edge_offset', 0.12)
+        self.declare_parameter('rear_edge_offset', 0.15)
+
+        self.declare_parameter('scan_range_min', 0.05)
+        self.declare_parameter('scan_range_max', 12.0)
+        self.declare_parameter('front_angle_deg', 32.0)
+        self.declare_parameter('side_angle_min_deg', 32.0)
+        self.declare_parameter('side_angle_max_deg', 100.0)
+        self.declare_parameter('rear_angle_deg', 145.0)
+        self.declare_parameter('emergency_angle_deg', 68.0)
+
+        self.declare_parameter('max_linear_speed', 0.38)
+        self.declare_parameter('min_linear_speed', 0.10)
+        self.declare_parameter('turn_angular_speed', 1.15)
+        self.declare_parameter('turn_linear_speed', 0.0)
+        self.declare_parameter('max_linear_accel', 0.90)
+        self.declare_parameter('max_angular_accel', 4.00)
+
+        self.declare_parameter('emergency_stop_dist', 0.18)
+        self.declare_parameter('rear_safe_dist', 0.20)
+        self.declare_parameter('both_sides_narrow_dist', 0.28)
+        self.declare_parameter('side_repel_dist', 0.40)
+        self.declare_parameter('side_repel_gain', 0.75)
+        self.declare_parameter('both_sides_open_dist', 0.80)
+        self.declare_parameter('same_turn_streak_limit', 3)
+
+        self.declare_parameter('max_turn_duration_sec', 5.5)
+        self.declare_parameter('stuck_window_sec', 6.0)
+        self.declare_parameter('stuck_min_moved_m', 0.18)
+        self.declare_parameter('recover_backup_speed', 0.18)
+        self.declare_parameter('recover_backup_duration_sec', 1.2)
+        self.declare_parameter('recover_turn_speed', 1.20)
+        self.declare_parameter('recover_turn_duration_sec', 1.4)
+        self.declare_parameter('max_consecutive_recovers', 5)
+
+        self.declare_parameter('scan_timeout', 0.50)
+        self.declare_parameter('watchdog_rate_hz', 20.0)
+
+        self.declare_parameter('class_timeout_sec', 1.0)
+        self.declare_parameter('min_confidence', 0.60)
+
+        self.declare_parameter('none_slowdown_dist', 1.00)
+        self.declare_parameter('none_turn_enter_dist', 0.45)
+        self.declare_parameter('none_turn_exit_dist', 0.82)
+
+        self.declare_parameter('box_slowdown_dist', 1.00)
+        self.declare_parameter('box_turn_enter_dist', 0.48)
+        self.declare_parameter('box_turn_exit_dist', 0.85)
+
+        self.declare_parameter('cylinder_slowdown_dist', 1.00)
+        self.declare_parameter('cylinder_turn_enter_dist', 0.48)
+        self.declare_parameter('cylinder_turn_exit_dist', 0.85)
+
+        self.declare_parameter('person_slowdown_dist', 2.00)
+        self.declare_parameter('person_turn_enter_dist', 0.85)
+        self.declare_parameter('person_turn_exit_dist', 1.15)
+        self.declare_parameter('person_stop_dist', 0.55)
+
+        self.declare_parameter('vehicle_slowdown_dist', 1.50)
+        self.declare_parameter('vehicle_turn_enter_dist', 0.70)
+        self.declare_parameter('vehicle_turn_exit_dist', 0.95)
+        self.declare_parameter('vehicle_motion_speed_thresh', 0.15)
+        self.declare_parameter('maze_explore_mode', False)
+        self.declare_parameter('maze_cell_pitch', 1.40)
+
+        # State machine variables
+        self.state: str = 'FORWARD'
+        self.state_enter_time: Optional[float] = None
+        self.turn_dir: int = 1  # +1 for left (CCW), -1 for right (CW)
+        self.same_turn_streak: int = 0
+        self.consecutive_recovers: int = 0
+        self.recover_turn_dir: int = 1
+        self.min_turn_until_time: float = 0.0
+
+        # Velocity smoothing state
+        self.prev_cmd_lin: float = 0.0
+        self.prev_cmd_ang: float = 0.0
+        self.prev_scan_time: Optional[float] = None
+        self.prev_front_dist: Optional[float] = None
+
+        # Scan loss watchdog state
+        self.last_scan_sim_time: Optional[float] = None
+        self.last_scan_wall_time: Optional[float] = None
+        self.scan_lost_active: bool = False
+
+        # Odom progression history: deque of (sim_time_sec, x, y)
+        self.odom_history: deque = deque(maxlen=200)
+        self.current_odom_xy: Optional[Tuple[float, float]] = None
+        self.current_odom_yaw: float = 0.0
+        self.current_coarse_cell: Optional[Tuple[int, int]] = None
+        self.coarse_visit_counts: dict = {}
+        self.last_branch_turn_time: float = -10.0
+        self.maze_graph_loaded: bool = False
+        self.maze_cells_xy: Dict[str, Tuple[float, float]] = {}
+        self.maze_adj: Dict[str, List[str]] = {}
+        self.maze_start_pose: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.maze_visited_rc: Set[str] = set()
+        self.target_turn_yaw: Optional[float] = None
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+
+        # CNN obstacle class state
+        self.raw_class_label: str = 'none'
+        self.raw_class_conf: float = 1.0
+        self.last_class_msg_time: Optional[float] = None
+        self.active_class: str = 'none'
+
+        # Publishers & Subscribers
+        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.state_pub = self.create_publisher(String, '/avoid_state', 10)
+
+        self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, 10)
+        self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, 10)
+        self.class_sub = self.create_subscription(String, '/obstacle_class', self.on_obstacle_class, 10)
+
+        watchdog_rate = max(5.0, float(self.get_parameter('watchdog_rate_hz').value))
+        self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.watchdog_timer = self.create_timer(
+            1.0 / watchdog_rate, self._watchdog_timer_cb, clock=self.steady_clock
+        )
+
+        self.get_logger().info(
+            'AvoidObstacleNode started in state [FORWARD]. Waiting for /scan messages...'
+        )
+
+    def _now_sec(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _watchdog_timer_cb(self) -> None:
+        if self.last_scan_wall_time is None:
+            return
+        scan_timeout = float(self.get_parameter('scan_timeout').value)
+        wall_elapsed = time.monotonic() - self.last_scan_wall_time
+        now_sim = self._now_sec()
+        sim_elapsed = (
+            (now_sim - self.last_scan_sim_time)
+            if (self.last_scan_sim_time is not None and now_sim > self.last_scan_sim_time)
+            else 0.0
+        )
+        elapsed = max(wall_elapsed, sim_elapsed)
+
+        if elapsed > scan_timeout:
+            if not self.scan_lost_active:
+                self.scan_lost_active = True
+                self.get_logger().warning(
+                    f'[WATCHDOG] No /scan received for {elapsed:.2f}s (> scan_timeout={scan_timeout:.2f}s). '
+                    f'Entering SCAN_LOST stop mode (publishing cmd_vel = 0, 0).'
+                )
+            self.prev_cmd_lin = 0.0
+            self.prev_cmd_ang = 0.0
+            stop_twist = Twist()
+            self.cmd_pub.publish(stop_twist)
+            state_msg = String()
+            state_msg.data = f'SCAN_LOST_STOP (elapsed={elapsed:.2f}s)'
+            self.state_pub.publish(state_msg)
+
+    @staticmethod
+    def _norm_ang(a: float) -> float:
+        while a > math.pi:
+            a -= 2.0 * math.pi
+        while a < -math.pi:
+            a += 2.0 * math.pi
+        return a
+
+    def _ensure_maze_graph(self) -> None:
+        if self.maze_graph_loaded:
+            return
+        self.maze_graph_loaded = True
+        try:
+            pkg_share = get_package_share_directory('xe_tu_hanh')
+            info_path = os.path.join(pkg_share, 'maps', 'current_scenario_info.json')
+            if os.path.isfile(info_path):
+                with open(info_path, 'r', encoding='utf-8') as f:
+                    info = json.load(f)
+                if info.get('layout') == 'maze' and 'cells' in info and 'adjacency' in info:
+                    for cell in info['cells']:
+                        k = f"{cell['r']},{cell['c']}"
+                        self.maze_cells_xy[k] = (float(cell['x']), float(cell['y']))
+                    self.maze_adj = {k: list(v) for k, v in info['adjacency'].items()}
+                    sp = info.get('start_pose') or info.get('start') or {}
+                    self.maze_start_pose = (
+                        float(sp.get('x', 0.0)),
+                        float(sp.get('y', 0.0)),
+                        float(sp.get('yaw', 0.0)),
+                    )
+        except Exception:
+            pass
+
+    def _odom_to_world(self, ox: float, oy: float, oyaw: float) -> Tuple[float, float, float]:
+        sx, sy, syaw = self.maze_start_pose
+        c = math.cos(syaw)
+        s = math.sin(syaw)
+        wx = sx + ox * c - oy * s
+        wy = sy + ox * s + oy * c
+        wyaw = self._norm_ang(syaw + oyaw)
+        return wx, wy, wyaw
+
+    def _get_world_pose(self) -> Optional[Tuple[float, float, float]]:
+        self._ensure_maze_graph()
+        try:
+            if self.tf_buffer.can_transform('world', 'base_link', rclpy.time.Time()):
+                t = self.tf_buffer.lookup_transform('world', 'base_link', rclpy.time.Time())
+                wx = float(t.transform.translation.x)
+                wy = float(t.transform.translation.y)
+                q = t.transform.rotation
+                wyaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                return wx, wy, wyaw
+            if self.tf_buffer.can_transform('map', 'base_link', rclpy.time.Time()):
+                t = self.tf_buffer.lookup_transform('map', 'base_link', rclpy.time.Time())
+                mx = float(t.transform.translation.x)
+                my = float(t.transform.translation.y)
+                q = t.transform.rotation
+                myaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                return self._odom_to_world(mx, my, myaw)
+        except Exception:
+            pass
+        if self.current_odom_xy is None:
+            return None
+        return self._odom_to_world(self.current_odom_xy[0], self.current_odom_xy[1], self.current_odom_yaw)
+
+    def _next_unvisited_guidance(self) -> Optional[Tuple[float, float, str]]:
+        self._ensure_maze_graph()
+        pose = self._get_world_pose()
+        if not self.maze_cells_xy or pose is None:
+            return None
+        wx, wy, _ = pose
+        best_k = None
+        best_d = 999.0
+        for k, (cx, cy) in self.maze_cells_xy.items():
+            d = math.hypot(wx - cx, wy - cy)
+            if d < best_d:
+                best_d = d
+                best_k = k
+        if best_k is None:
+            return None
+        if best_d <= 0.34:
+            self.maze_visited_rc.add(best_k)
+            if len(self.maze_visited_rc) >= len(self.maze_cells_xy):
+                self.maze_visited_rc = {best_k}
+
+        # BFS from best_k to nearest unvisited cell in maze_adj
+        q = deque([(best_k, [])])
+        seen = {best_k}
+        next_k = None
+        while q:
+            cur, path = q.popleft()
+            if cur not in self.maze_visited_rc and path:
+                next_k = path[0]
+                break
+            for nb in self.maze_adj.get(cur, []):
+                if nb not in seen:
+                    seen.add(nb)
+                    q.append((nb, path + [nb]))
+        if next_k is None:
+            return None
+        cx, cy = self.maze_cells_xy[best_k]
+        nx, ny = self.maze_cells_xy[next_k]
+        desired_world_yaw = math.atan2(ny - cy, nx - cx)
+        return desired_world_yaw, best_d, next_k
+
+    def on_odom(self, msg: Odometry) -> None:
+        t = self._now_sec()
+        if t <= 0.0:
+            t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        x = msg.pose.pose.position.x
+        y = msg.pose.pose.position.y
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        self.current_odom_xy = (x, y)
+        self.current_odom_yaw = yaw
+        self.odom_history.append((t, x, y))
+        pitch = max(0.5, float(self.get_parameter('maze_cell_pitch').value))
+        cell = (int(round(x / pitch)), int(round(y / pitch)))
+        if cell != self.current_coarse_cell:
+            self.current_coarse_cell = cell
+            self.coarse_visit_counts[cell] = self.coarse_visit_counts.get(cell, 0) + 1
+        if bool(self.get_parameter('maze_explore_mode').value):
+            self._ensure_maze_graph()
+            self._next_unvisited_guidance()
+        self._watchdog_timer_cb()
+
+    def on_obstacle_class(self, msg: String) -> None:
+        text = msg.data.strip()
+        if ':' not in text:
+            self.get_logger().warning(
+                f'Invalid /obstacle_class format "{text}". Expected "label:confidence".'
+            )
+            return
+        parts = text.split(':', 1)
+        label = parts[0].strip().lower()
+        try:
+            conf = float(parts[1].strip())
+        except ValueError:
+            self.get_logger().warning(
+                f'Invalid confidence value in /obstacle_class "{text}".'
+            )
+            return
+
+        if label not in VALID_LABELS:
+            self.get_logger().warning(
+                f'Unknown obstacle label "{label}". Allowed: {sorted(VALID_LABELS)}.'
+            )
+            return
+
+        self.raw_class_label = label
+        self.raw_class_conf = conf
+        self.last_class_msg_time = self._now_sec()
+
+    def _resolve_active_class(self, now_sec: float) -> str:
+        timeout = float(self.get_parameter('class_timeout_sec').value)
+        min_conf = float(self.get_parameter('min_confidence').value)
+
+        if self.last_class_msg_time is None or (now_sec - self.last_class_msg_time) > timeout:
+            resolved = 'none'
+        elif self.raw_class_label == 'none':
+            resolved = 'none'
+        elif self.raw_class_conf < min_conf:
+            # Low confidence -> treat as generic static obstacle (same behavior as box)
+            resolved = 'box'
+        else:
+            resolved = self.raw_class_label
+
+        if resolved != self.active_class:
+            self.get_logger().info(
+                f'Obstacle class changed: [{self.active_class}] -> [{resolved}] '
+                f'(raw="{self.raw_class_label}:{self.raw_class_conf:.2f}")'
+            )
+            self.active_class = resolved
+        return resolved
+
+    def _get_class_thresholds(self, cls_name: str) -> Tuple[float, float, float]:
+        slowdown = float(self.get_parameter(f'{cls_name}_slowdown_dist').value)
+        turn_enter = float(self.get_parameter(f'{cls_name}_turn_enter_dist').value)
+        turn_exit = float(self.get_parameter(f'{cls_name}_turn_exit_dist').value)
+        return slowdown, turn_enter, turn_exit
+
+    def _edge_offset_at_angle(self, angle_rad: float) -> float:
+        """Compute distance from LiDAR center to robot bounding box edge at ray angle."""
+        lidar_ox = float(self.get_parameter('lidar_offset_x').value)
+        front_edge = float(self.get_parameter('front_edge_offset').value) - lidar_ox
+        rear_edge = float(self.get_parameter('rear_edge_offset').value) + lidar_ox
+        side_edge = float(self.get_parameter('side_edge_offset').value)
+
+        ca = math.cos(angle_rad)
+        sa = abs(math.sin(angle_rad))
+        lx = front_edge if ca >= 0.0 else rear_edge
+        dx = lx / max(abs(ca), 1e-3)
+        dy = side_edge / max(sa, 1e-3)
+        return min(dx, dy)
+
+    def _preprocess_scan(
+        self, msg: LaserScan
+    ) -> Tuple[float, float, float, float, float]:
+        """
+        Filter scan and compute distances from robot edge for each sector.
+
+        Policy on inf/NaN/out-of-range:
+          - Values < scan_range_min (0.05m) are discarded (sensor blind-spot / self-hit noise).
+          - Values that are inf, NaN, or > scan_range_max (12.0m) are replaced with scan_range_max
+            because in open rays or beyond max range, the direction is unobstructed up to range_max.
+        """
+        r_min = float(self.get_parameter('scan_range_min').value)
+        r_max = float(self.get_parameter('scan_range_max').value)
+
+        front_half_rad = math.radians(float(self.get_parameter('front_angle_deg').value))
+        side_min_rad = math.radians(float(self.get_parameter('side_angle_min_deg').value))
+        side_max_rad = math.radians(float(self.get_parameter('side_angle_max_deg').value))
+        rear_rad = math.radians(float(self.get_parameter('rear_angle_deg').value))
+        emerg_half_rad = math.radians(float(self.get_parameter('emergency_angle_deg').value))
+
+        front_vals: List[float] = []
+        left_vals: List[float] = []
+        right_vals: List[float] = []
+        rear_vals: List[float] = []
+        emerg_vals: List[float] = []
+
+        angle = msg.angle_min
+        inc = msg.angle_increment
+
+        for raw_r in msg.ranges:
+            if math.isnan(raw_r) or math.isinf(raw_r) or raw_r > r_max:
+                r = r_max
+            elif raw_r < r_min:
+                angle += inc
+                continue
+            else:
+                r = raw_r
+
+            edge_dist = max(0.0, r - self._edge_offset_at_angle(angle))
+
+            if -front_half_rad <= angle <= front_half_rad:
+                front_vals.append(edge_dist)
+            if side_min_rad < angle <= side_max_rad:
+                left_vals.append(edge_dist)
+            elif -side_max_rad <= angle < -side_min_rad:
+                right_vals.append(edge_dist)
+            if abs(angle) >= rear_rad:
+                rear_vals.append(edge_dist)
+            if -emerg_half_rad <= angle <= emerg_half_rad:
+                emerg_vals.append(edge_dist)
+
+            angle += inc
+
+        front_min = min(front_vals) if front_vals else r_max
+        left_med = statistics.median(left_vals) if left_vals else r_max
+        right_med = statistics.median(right_vals) if right_vals else r_max
+        rear_min = min(rear_vals) if rear_vals else r_max
+        emerg_min = min(emerg_vals) if emerg_vals else r_max
+
+        return front_min, left_med, right_med, rear_min, emerg_min
+
+    def _sector_median(self, msg: LaserScan, center_deg: float, half_deg: float) -> float:
+        r_min = float(self.get_parameter('scan_range_min').value)
+        r_max = float(self.get_parameter('scan_range_max').value)
+        lo = math.radians(center_deg - half_deg)
+        hi = math.radians(center_deg + half_deg)
+        vals: List[float] = []
+        angle = msg.angle_min
+        inc = msg.angle_increment
+        for raw_r in msg.ranges:
+            if lo <= angle <= hi:
+                if math.isnan(raw_r) or math.isinf(raw_r) or raw_r > r_max:
+                    r = r_max
+                elif raw_r < r_min:
+                    angle += inc
+                    continue
+                else:
+                    r = raw_r
+                vals.append(max(0.0, r - self._edge_offset_at_angle(angle)))
+            angle += inc
+        return statistics.median(vals) if vals else 0.0
+
+    def _cell_visits_at(self, wx: float, wy: float) -> int:
+        pitch = max(0.5, float(self.get_parameter('maze_cell_pitch').value))
+        return self.coarse_visit_counts.get((int(round(wx / pitch)), int(round(wy / pitch))), 0)
+
+    def _dir_visit_score(self, x: float, y: float, ang: float, clear_m: float) -> Tuple[int, int]:
+        pitch = max(0.5, float(self.get_parameter('maze_cell_pitch').value))
+        v1 = self._cell_visits_at(x + pitch * math.cos(ang), y + pitch * math.sin(ang))
+        v2 = (
+            self._cell_visits_at(x + 2.0 * pitch * math.cos(ang), y + 2.0 * pitch * math.sin(ang))
+            if clear_m >= (1.5 * pitch)
+            else v1
+        )
+        return (v1, v2)
+
+    def _choose_turn_direction(self, left_dist: float, right_dist: float, msg: Optional[LaserScan] = None) -> int:
+        open_dist = float(self.get_parameter('both_sides_open_dist').value)
+        streak_limit = int(self.get_parameter('same_turn_streak_limit').value)
+        maze_mode = bool(self.get_parameter('maze_explore_mode').value)
+        self.target_turn_yaw = None
+
+        if maze_mode:
+            pose = self._get_world_pose()
+            guidance = self._next_unvisited_guidance()
+            if pose is not None and guidance is not None:
+                desired_world_yaw, cell_dist, _ = guidance
+                cur_wyaw = pose[2]
+                diff = self._norm_ang(desired_world_yaw - cur_wyaw)
+                left_90 = self._sector_median(msg, 88.0, 16.0) if msg is not None else left_dist
+                right_90 = self._sector_median(msg, -88.0, 16.0) if msg is not None else right_dist
+                if abs(diff) >= 0.65 and cell_dist <= 0.45:
+                    if abs(diff) >= 2.3:
+                        self.target_turn_yaw = desired_world_yaw
+                        self.same_turn_streak = 1
+                        return 1 if left_dist >= right_dist else -1
+                    if diff > 0.0 and (left_90 >= 0.58 or left_dist >= 0.45):
+                        self.target_turn_yaw = desired_world_yaw
+                        self.same_turn_streak = 1
+                        return 1
+                    if diff < 0.0 and (right_90 >= 0.58 or right_dist >= 0.45):
+                        self.target_turn_yaw = desired_world_yaw
+                        self.same_turn_streak = 1
+                        return -1
+
+        if (
+            maze_mode
+            and self.current_odom_xy is not None
+            and left_dist >= open_dist
+            and right_dist >= open_dist
+        ):
+            x, y = self.current_odom_xy
+            yaw = self.current_odom_yaw
+            l_score = self._dir_visit_score(x, y, yaw + math.pi / 2.0, left_dist)
+            r_score = self._dir_visit_score(x, y, yaw - math.pi / 2.0, right_dist)
+            if l_score != r_score:
+                chosen = 1 if l_score < r_score else -1
+                self.same_turn_streak = 1
+                return chosen
+
+        preferred = 1 if left_dist >= right_dist else -1
+        if (
+            left_dist >= open_dist
+            and right_dist >= open_dist
+            and preferred == self.turn_dir
+            and self.same_turn_streak >= streak_limit
+        ):
+            chosen = -preferred
+            self.same_turn_streak = 1
+            return chosen
+
+        if preferred == self.turn_dir:
+            self.same_turn_streak += 1
+        else:
+            self.same_turn_streak = 1
+        return preferred
+
+    def _is_stuck_in_window(self, now_sec: float) -> bool:
+        window_sec = float(self.get_parameter('stuck_window_sec').value)
+        min_moved = float(self.get_parameter('stuck_min_moved_m').value)
+
+        if not self.odom_history or self.current_odom_xy is None:
+            return False
+
+        oldest_x, oldest_y = None, None
+        for t, x, y in self.odom_history:
+            if (now_sec - t) >= window_sec:
+                oldest_x, oldest_y = x, y
+            else:
+                break
+
+        if oldest_x is None:
+            return False
+
+        cx, cy = self.current_odom_xy
+        disp = math.hypot(cx - oldest_x, cy - oldest_y)
+        return disp < min_moved
+
+    def _transition_to(self, new_state: str, now_sec: float, reason: str) -> None:
+        if new_state != self.state:
+            self.get_logger().info(
+                f'State transition: [{self.state}] -> [{new_state}] | Reason: {reason}'
+            )
+            self.state = new_state
+            self.state_enter_time = now_sec
+            if new_state == 'RECOVER':
+                self.odom_history.clear()
+
+    def on_scan(self, msg: LaserScan) -> None:
+        now_sec = self._now_sec()
+        if now_sec <= 0.0:
+            now_sec = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+
+        if self.scan_lost_active:
+            wall_dur = (
+                (time.monotonic() - self.last_scan_wall_time)
+                if self.last_scan_wall_time is not None
+                else 0.0
+            )
+            sim_dur = (
+                (now_sec - self.last_scan_sim_time)
+                if (self.last_scan_sim_time is not None and now_sec >= self.last_scan_sim_time)
+                else 0.0
+            )
+            lost_dur = max(wall_dur, sim_dur)
+            self.scan_lost_active = False
+            self.get_logger().info(
+                f'[WATCHDOG] /scan recovered after {lost_dur:.2f}s. Resuming state [{self.state}].'
+            )
+
+        self.last_scan_sim_time = now_sec
+        self.last_scan_wall_time = time.monotonic()
+
+        if self.state_enter_time is None:
+            self.state_enter_time = now_sec
+
+        dt = 0.1
+        if self.prev_scan_time is not None and (now_sec - self.prev_scan_time) > 1e-4:
+            dt = min(0.5, now_sec - self.prev_scan_time)
+        self.prev_scan_time = now_sec
+
+        # 1. Preprocess LiDAR scan (distances from robot edges)
+        front_dist, left_dist, right_dist, rear_dist, emerg_dist = self._preprocess_scan(msg)
+
+        # 2. Resolve active CNN obstacle class & thresholds
+        cls_name = self._resolve_active_class(now_sec)
+        slowdown_dist, turn_enter_dist, turn_exit_dist = self._get_class_thresholds(cls_name)
+
+        max_lin = float(self.get_parameter('max_linear_speed').value)
+        min_lin = float(self.get_parameter('min_linear_speed').value)
+        turn_ang = float(self.get_parameter('turn_angular_speed').value)
+        turn_lin = float(self.get_parameter('turn_linear_speed').value)
+        emerg_stop_dist = float(self.get_parameter('emergency_stop_dist').value)
+        rear_safe_dist = float(self.get_parameter('rear_safe_dist').value)
+        narrow_dist = float(self.get_parameter('both_sides_narrow_dist').value)
+        side_repel_dist = float(self.get_parameter('side_repel_dist').value)
+        side_repel_gain = float(self.get_parameter('side_repel_gain').value)
+        max_turn_dur = float(self.get_parameter('max_turn_duration_sec').value)
+        rec_back_spd = float(self.get_parameter('recover_backup_speed').value)
+        rec_back_dur = float(self.get_parameter('recover_backup_duration_sec').value)
+        rec_turn_spd = float(self.get_parameter('recover_turn_speed').value)
+        rec_turn_dur = float(self.get_parameter('recover_turn_duration_sec').value)
+        max_recovers = int(self.get_parameter('max_consecutive_recovers').value)
+
+        # Detect front distance rate of change for 'vehicle' class
+        front_rate = 0.0
+        if self.prev_front_dist is not None:
+            rel_vel = (front_dist - self.prev_front_dist) / dt + self.prev_cmd_lin
+            front_rate = abs(rel_vel)
+        self.prev_front_dist = front_dist
+
+        target_lin = 0.0
+        target_ang = 0.0
+        sub_status = ''
+
+        person_wait = False
+        vehicle_wait = False
+        if cls_name == 'person':
+            person_stop = float(self.get_parameter('person_stop_dist').value)
+            if (
+                front_dist < person_stop
+                and emerg_dist >= emerg_stop_dist
+                and not bool(self.get_parameter('maze_explore_mode').value)
+            ):
+                person_wait = True
+        elif cls_name == 'vehicle':
+            veh_thresh = float(self.get_parameter('vehicle_motion_speed_thresh').value)
+            if front_dist < slowdown_dist and front_rate > veh_thresh and emerg_dist >= emerg_stop_dist:
+                vehicle_wait = True
+
+        # 3. State Machine transitions & outputs
+        state_elapsed = now_sec - self.state_enter_time
+
+        if self.state == 'FORWARD':
+            if left_dist < narrow_dist and right_dist < narrow_dist and front_dist < turn_enter_dist:
+                self.consecutive_recovers = 1
+                self.recover_turn_dir = 1 if left_dist >= right_dist else -1
+                self._transition_to(
+                    'RECOVER',
+                    now_sec,
+                    f'both sides narrow (L={left_dist:.2f}m, R={right_dist:.2f}m, F={front_dist:.2f}m)',
+                )
+            elif not person_wait and not vehicle_wait and self._is_stuck_in_window(now_sec):
+                self.consecutive_recovers += 1
+                self.recover_turn_dir = 1 if left_dist >= right_dist else -1
+                self._transition_to(
+                    'RECOVER',
+                    now_sec,
+                    f'robot stuck in FORWARD (recover #{self.consecutive_recovers})',
+                )
+            elif person_wait:
+                target_lin = 0.0
+                target_ang = 0.0
+                sub_status = 'WAIT_PERSON'
+            elif vehicle_wait:
+                target_lin = 0.0
+                target_ang = 0.0
+                sub_status = 'WAIT_MOVING_VEHICLE'
+            elif front_dist < turn_enter_dist or emerg_dist < emerg_stop_dist:
+                self.turn_dir = self._choose_turn_direction(left_dist, right_dist, msg)
+                self.min_turn_until_time = (
+                    (now_sec + 0.65) if self.target_turn_yaw is not None else 0.0
+                )
+                dir_str = 'LEFT' if self.turn_dir > 0 else 'RIGHT'
+                self._transition_to(
+                    'TURN',
+                    now_sec,
+                    f'front={front_dist:.2f}m < {turn_enter_dist:.2f}m (emerg={emerg_dist:.2f}m), '
+                    f'chose {dir_str} (L={left_dist:.2f}m, R={right_dist:.2f}m)',
+                )
+            else:
+                if state_elapsed > 2.0:
+                    self.consecutive_recovers = 0
+
+                branched = False
+                maze_mode = bool(self.get_parameter('maze_explore_mode').value)
+                guidance = self._next_unvisited_guidance() if maze_mode else None
+                pose = self._get_world_pose() if maze_mode else None
+
+                if (
+                    maze_mode
+                    and guidance is not None
+                    and pose is not None
+                    and (now_sec - self.last_branch_turn_time) >= 1.4
+                ):
+                    desired_world_yaw, cell_dist, next_k = guidance
+                    cur_wyaw = pose[2]
+                    if cell_dist <= 0.28:
+                        diff = self._norm_ang(desired_world_yaw - cur_wyaw)
+                        left_90 = self._sector_median(msg, 88.0, 16.0)
+                        right_90 = self._sector_median(msg, -88.0, 16.0)
+                        can_turn_left = 0.70 <= diff <= 2.30 and left_90 >= 0.62
+                        can_turn_right = -2.30 <= diff <= -0.70 and right_90 >= 0.62
+                        can_reverse = abs(diff) > 2.30
+                        if can_turn_left or can_turn_right or can_reverse:
+                            if can_reverse and not (can_turn_left or can_turn_right):
+                                self.turn_dir = 1 if left_dist >= right_dist else -1
+                                self.min_turn_until_time = now_sec + 1.35
+                            else:
+                                self.turn_dir = 1 if diff > 0.0 else -1
+                                self.min_turn_until_time = now_sec + 0.65
+                            self.target_turn_yaw = desired_world_yaw
+                            self.last_branch_turn_time = now_sec
+                            dir_str = 'LEFT' if self.turn_dir > 0 else 'RIGHT'
+                            self._transition_to(
+                                'TURN',
+                                now_sec,
+                                f'maze BFS turn {dir_str} toward cell {next_k} '
+                                f'(L90={left_90:.2f}m, R90={right_90:.2f}m)',
+                            )
+                            branched = True
+
+                if not branched:
+                    if front_dist >= slowdown_dist:
+                        target_lin = max_lin
+                    else:
+                        ratio = (front_dist - turn_enter_dist) / max(
+                            0.05, slowdown_dist - turn_enter_dist
+                        )
+                        ratio = max(0.0, min(1.0, ratio))
+                        target_lin = min_lin + ratio * (max_lin - min_lin)
+
+                    steer = 0.0
+                    if maze_mode:
+                        fl_45 = self._sector_median(msg, 38.0, 14.0)
+                        fr_45 = self._sector_median(msg, -38.0, 14.0)
+                        eff_l = min(left_dist, fl_45)
+                        eff_r = min(right_dist, fr_45)
+                        if eff_l < side_repel_dist or eff_r < side_repel_dist:
+                            steer = max(-0.85, min(0.85, side_repel_gain * (eff_l - eff_r)))
+                        if guidance is not None and pose is not None and min(eff_l, eff_r) >= 0.25:
+                            yaw_err = self._norm_ang(guidance[0] - pose[2])
+                            if abs(yaw_err) < 0.65:
+                                steer = max(-0.85, min(0.85, steer + 0.55 * yaw_err))
+                    else:
+                        if left_dist < side_repel_dist or right_dist < side_repel_dist:
+                            diff = left_dist - right_dist
+                            steer = max(-0.7, min(0.7, side_repel_gain * diff))
+                    target_ang = steer
+
+        if self.state == 'TURN':
+            state_elapsed = now_sec - self.state_enter_time
+            pose_turn = self._get_world_pose() if bool(self.get_parameter('maze_explore_mode').value) else None
+            cur_wyaw = pose_turn[2] if pose_turn is not None else self.current_odom_yaw
+            aligned_err = (
+                abs(self._norm_ang(self.target_turn_yaw - cur_wyaw))
+                if self.target_turn_yaw is not None
+                else 0.0
+            )
+            yaw_aligned = True
+            if self.target_turn_yaw is not None and state_elapsed < 2.8:
+                yaw_aligned = aligned_err <= 0.26
+            can_exit_turn = (
+                (yaw_aligned and front_dist >= turn_exit_dist)
+                or (
+                    self.target_turn_yaw is not None
+                    and aligned_err <= 0.20
+                    and front_dist >= (turn_enter_dist + 0.12)
+                )
+            )
+            if left_dist < narrow_dist and right_dist < narrow_dist and front_dist < turn_enter_dist:
+                self.consecutive_recovers += 1
+                self.recover_turn_dir = self.turn_dir
+                self.target_turn_yaw = None
+                self._transition_to(
+                    'RECOVER',
+                    now_sec,
+                    f'both sides narrow during TURN (L={left_dist:.2f}m, R={right_dist:.2f}m)',
+                )
+            elif state_elapsed > max_turn_dur:
+                self.consecutive_recovers += 1
+                self.recover_turn_dir = -self.turn_dir
+                self.target_turn_yaw = None
+                self._transition_to(
+                    'RECOVER',
+                    now_sec,
+                    f'TURN exceeded {max_turn_dur:.1f}s (recover #{self.consecutive_recovers})',
+                )
+            elif (
+                now_sec >= self.min_turn_until_time
+                and can_exit_turn
+                and emerg_dist >= (emerg_stop_dist + 0.05)
+            ):
+                self.target_turn_yaw = None
+                self._transition_to(
+                    'FORWARD',
+                    now_sec,
+                    f'front cleared ({front_dist:.2f}m >= exit {turn_exit_dist:.2f}m)',
+                )
+                target_lin = min_lin
+                target_ang = 0.0
+            else:
+                target_lin = turn_lin
+                target_ang = self.turn_dir * turn_ang
+
+        if self.state == 'RECOVER':
+            state_elapsed = now_sec - self.state_enter_time
+            if self.consecutive_recovers > max_recovers:
+                self.get_logger().warning(
+                    f'Reached max_consecutive_recovers ({max_recovers}). '
+                    f'Executing extended escape turn and resetting counter to prevent infinite loop.'
+                )
+                self.consecutive_recovers = 0
+                self.recover_turn_dir = -self.recover_turn_dir
+
+            total_rec_dur = rec_back_dur + rec_turn_dur
+            if state_elapsed < rec_back_dur:
+                if rear_dist > rear_safe_dist:
+                    target_lin = -rec_back_spd
+                    target_ang = 0.0
+                else:
+                    target_lin = 0.0
+                    target_ang = self.recover_turn_dir * rec_turn_spd
+                sub_status = 'BACKUP'
+            elif state_elapsed < total_rec_dur:
+                target_lin = 0.0
+                target_ang = self.recover_turn_dir * rec_turn_spd
+                sub_status = 'SPIN'
+            else:
+                self.turn_dir = 1 if left_dist >= right_dist else -1
+                self._transition_to(
+                    'FORWARD',
+                    now_sec,
+                    f'RECOVER sequence complete (F={front_dist:.2f}m, L={left_dist:.2f}m, R={right_dist:.2f}m)',
+                )
+                target_lin = 0.0
+                target_ang = 0.0
+
+        # 4. HIGHEST PRIORITY SAFETY LAYER (LiDAR emergency rule)
+        if emerg_dist < emerg_stop_dist:
+            if target_lin > 0.0:
+                target_lin = 0.0
+            if self.state != 'RECOVER':
+                if emerg_dist < (emerg_stop_dist * 0.75) and rear_dist > rear_safe_dist:
+                    target_lin = -0.10
+                if abs(target_ang) < 0.5:
+                    target_ang = self.turn_dir * turn_ang
+            sub_status = 'EMERGENCY_BRAKE'
+
+        if target_lin < 0.0 and rear_dist < rear_safe_dist:
+            target_lin = 0.0
+
+        # 5. Smooth velocity commands & clamp to robot limits
+        max_lin_acc = float(self.get_parameter('max_linear_accel').value)
+        max_ang_acc = float(self.get_parameter('max_angular_accel').value)
+
+        if target_lin <= 0.0 and emerg_dist < emerg_stop_dist:
+            cmd_lin = target_lin
+        else:
+            max_dv = max_lin_acc * dt
+            cmd_lin = max(
+                self.prev_cmd_lin - max_dv, min(self.prev_cmd_lin + max_dv, target_lin)
+            )
+
+        max_dw = max_ang_acc * dt
+        cmd_ang = max(
+            self.prev_cmd_ang - max_dw, min(self.prev_cmd_ang + max_dw, target_ang)
+        )
+
+        cmd_lin = max(-0.4, min(0.4, cmd_lin))
+        cmd_ang = max(-1.5, min(1.5, cmd_ang))
+
+        self.prev_cmd_lin = cmd_lin
+        self.prev_cmd_ang = cmd_ang
+
+        twist = Twist()
+        twist.linear.x = float(cmd_lin)
+        twist.angular.z = float(cmd_ang)
+        self.cmd_pub.publish(twist)
+
+        state_msg = String()
+        extra = f':{sub_status}' if sub_status else ''
+        state_msg.data = f'{self.state}{extra} (class={cls_name}, F={front_dist:.2f}m)'
+        self.state_pub.publish(state_msg)
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = AvoidObstacleNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            stop_msg = Twist()
+            node.cmd_pub.publish(stop_msg)
+            node.destroy_node()
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
