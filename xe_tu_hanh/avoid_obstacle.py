@@ -42,6 +42,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, String
+from tf2_msgs.msg import TFMessage
 import tf2_ros
 from xe_tu_hanh.world_geometry import (
     nearest_cell, normalize_angle, path_length, plan_cell_path, polyline_length, quat_to_yaw,
@@ -179,6 +180,9 @@ class AvoidObstacleNode(Node):
         self.last_travel_xy: Optional[Tuple[float, float]] = None
         self.optimal_len_m: Optional[float] = None
         self.planned_world_pts: List[Tuple[float, float]] = []
+        self.gz_world_pose: Optional[Tuple[float, float, float]] = None
+        self.pose_hold_until_wall: float = 0.0
+        self.goal_check_after_wall: float = 0.0
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self, spin_thread=False)
 
@@ -204,6 +208,9 @@ class AvoidObstacleNode(Node):
         )
         self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, 10)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, 10)
+        self.dyn_pose_sub = self.create_subscription(
+            TFMessage, '/world/dynamic_pose', self.on_dynamic_pose, 10
+        )
         self.class_sub = self.create_subscription(String, '/obstacle_class', self.on_obstacle_class, 10)
         self.goal_sub = self.create_subscription(PoseStamped, '/goal', self.on_goal, latched_qos)
         self.path_sub = self.create_subscription(Path, '/planned_path', self.on_planned_path, latched_qos)
@@ -281,7 +288,17 @@ class AvoidObstacleNode(Node):
         except Exception:
             pass
 
-    def _reset_leg_tracking(self, reason: str) -> None:
+    def on_dynamic_pose(self, msg: TFMessage) -> None:
+        if not msg.transforms or time.monotonic() < self.pose_hold_until_wall:
+            return
+        tr = msg.transforms[0].transform
+        wx = float(tr.translation.x)
+        wy = float(tr.translation.y)
+        q = tr.rotation
+        wyaw = quat_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w))
+        self.gz_world_pose = (wx, wy, wyaw)
+
+    def _reset_leg_tracking(self, reason: str, force_forward: bool = False) -> None:
         was_reached = self.goal_reached
         self.goal_reached = False
         self.paused = False
@@ -290,9 +307,10 @@ class AvoidObstacleNode(Node):
         self.optimal_len_m = None
         self.target_turn_yaw = None
         self.odom_history.clear()
+        self.goal_check_after_wall = time.monotonic() + 0.50
         if was_reached:
             self.goal_reached_pub.publish(Bool(data=False))
-        if self.state != 'FORWARD':
+        if (force_forward or was_reached) and self.state != 'FORWARD':
             self._transition_to('FORWARD', self._now_sec(), reason)
 
     def on_goal(self, msg: PoseStamped) -> None:
@@ -311,7 +329,7 @@ class AvoidObstacleNode(Node):
         )
         self.goal_world_xy = new_xy
         if changed or self.goal_reached:
-            self._reset_leg_tracking(f'new goal ({new_xy[0]:.2f}, {new_xy[1]:.2f})')
+            self._reset_leg_tracking(f'new goal ({new_xy[0]:.2f}, {new_xy[1]:.2f})', force_forward=False)
 
     def on_planned_path(self, msg: Path) -> None:
         self._ensure_maze_graph()
@@ -345,10 +363,19 @@ class AvoidObstacleNode(Node):
             self.paused = not self.paused
             self.get_logger().info(f'[CONTROL] Robot paused={self.paused}')
         elif action in ('replan', 'reset', 'set_start'):
-            if action in ('reset', 'set_start'):
+            is_teleport = action in ('reset', 'set_start')
+            if is_teleport:
+                self._ensure_maze_graph()
                 self.maze_visited_rc.clear()
                 self.coarse_visit_counts.clear()
-            self._reset_leg_tracking(f'control_cmd={action}')
+                sx = float(payload.get('x', self.maze_start_pose[0]))
+                sy = float(payload.get('y', self.maze_start_pose[1]))
+                syaw = float(payload.get('yaw', self.maze_start_pose[2]))
+                self.gz_world_pose = (sx, sy, syaw)
+                self.pose_hold_until_wall = time.monotonic() + 0.35
+            self._reset_leg_tracking(f'control_cmd={action}', force_forward=is_teleport)
+            if is_teleport and self.gz_world_pose is not None:
+                self.last_travel_xy = (self.gz_world_pose[0], self.gz_world_pose[1])
             if self.planned_world_pts and not self.maze_cells_xy:
                 self.optimal_len_m = polyline_length(self.planned_world_pts)
             elif self.maze_cells_xy and self.goal_world_xy is not None:
@@ -391,6 +418,8 @@ class AvoidObstacleNode(Node):
 
     def _get_world_pose(self) -> Optional[Tuple[float, float, float]]:
         self._ensure_maze_graph()
+        if self.gz_world_pose is not None:
+            return self.gz_world_pose
         try:
             if self.tf_buffer.can_transform('world', 'base_link', rclpy.time.Time()):
                 t = self.tf_buffer.lookup_transform('world', 'base_link', rclpy.time.Time())
@@ -498,10 +527,13 @@ class AvoidObstacleNode(Node):
 
         # Travelled distance + goal arrival check
         if self.last_travel_xy is not None:
-            self.travel_m += math.hypot(wx - self.last_travel_xy[0], wy - self.last_travel_xy[1])
+            step = math.hypot(wx - self.last_travel_xy[0], wy - self.last_travel_xy[1])
+            if step <= 0.80:
+                self.travel_m += step
         self.last_travel_xy = (wx, wy)
         if (
             not self.goal_reached
+            and time.monotonic() >= self.goal_check_after_wall
             and self.goal_world_xy is not None
             and bool(self.get_parameter('follow_path').value)
             and math.hypot(wx - self.goal_world_xy[0], wy - self.goal_world_xy[1])
@@ -719,14 +751,14 @@ class AvoidObstacleNode(Node):
                         self.same_turn_streak = 1
                         return -1
 
+        pose_for_visit = self._get_world_pose() if maze_mode else None
         if (
             maze_mode
-            and self.current_odom_xy is not None
+            and pose_for_visit is not None
             and left_dist >= open_dist
             and right_dist >= open_dist
         ):
-            x, y = self.current_odom_xy
-            yaw = self.current_odom_yaw
+            x, y, yaw = pose_for_visit
             l_score = self._dir_visit_score(x, y, yaw + math.pi / 2.0, left_dist)
             r_score = self._dir_visit_score(x, y, yaw - math.pi / 2.0, right_dist)
             if l_score != r_score:

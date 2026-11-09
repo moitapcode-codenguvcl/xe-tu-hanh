@@ -18,6 +18,7 @@ Responsibilities:
 import json
 import math
 import os
+import time
 from typing import Dict, List, Optional, Tuple
 
 from ament_index_python.packages import get_package_share_directory
@@ -27,6 +28,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
+from tf2_msgs.msg import TFMessage
 import tf2_ros
 from visualization_msgs.msg import Marker, MarkerArray
 from xe_tu_hanh.world_geometry import (
@@ -98,7 +100,12 @@ class GoalManagerNode(Node):
             String, '/control_cmd', self._on_control_cmd, 10
         )
         self.cur_map_xy: Tuple[float, float] = (0.0, 0.0)
+        self.gz_world_xy: Optional[Tuple[float, float]] = None
+        self.pose_hold_until_wall: float = 0.0
         self.sub_odom = self.create_subscription(Odometry, '/odom', self._on_odom, 10)
+        self.sub_dyn_pose = self.create_subscription(
+            TFMessage, '/world/dynamic_pose', self._on_dynamic_pose, 10
+        )
 
         self.cells_xy: Dict[str, Tuple[float, float]] = {}
         self.adj: Dict[str, List[str]] = {}
@@ -143,7 +150,15 @@ class GoalManagerNode(Node):
         wyaw = normalize_angle(myaw + self.start_yaw)
         return wx, wy, wyaw
 
+    def _on_dynamic_pose(self, msg: TFMessage) -> None:
+        if not msg.transforms or time.monotonic() < self.pose_hold_until_wall:
+            return
+        tr = msg.transforms[0].transform
+        self.gz_world_xy = (float(tr.translation.x), float(tr.translation.y))
+
     def _get_robot_world_xy(self) -> Tuple[float, float]:
+        if self.gz_world_xy is not None:
+            return self.gz_world_xy
         try:
             if self.tf_buffer.can_transform(self.world_frame, 'base_link', rclpy.time.Time()):
                 t = self.tf_buffer.lookup_transform(self.world_frame, 'base_link', rclpy.time.Time())
@@ -196,14 +211,11 @@ class GoalManagerNode(Node):
                 self._publish_path()
                 self._publish_goal()
                 self._publish_markers()
-        elif action == 'reset':
-            if self.has_goal:
-                self._publish_path(origin_world=(self.active_start_world_x, self.active_start_world_y))
-                self._publish_goal()
-                self._publish_markers()
-        elif action == 'set_start':
+        elif action in ('reset', 'set_start'):
             self.active_start_world_x = float(payload.get('x', self.start_x))
             self.active_start_world_y = float(payload.get('y', self.start_y))
+            self.gz_world_xy = (self.active_start_world_x, self.active_start_world_y)
+            self.pose_hold_until_wall = time.monotonic() + 0.35
             if self.has_goal:
                 self._publish_path(origin_world=(self.active_start_world_x, self.active_start_world_y))
                 self._publish_goal()

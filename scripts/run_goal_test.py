@@ -23,7 +23,8 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
+from tf2_msgs.msg import TFMessage
 
 PATTERNS = ['[g]z-sim', '[g]z sim', '[r]viz2', '[p]arameter_bridge', '[s]tatic_transform_publisher',
             '[a]void_obstacle', '[c]lassify_obstacle', '[c]ontrol_panel', '[g]oal_manager',
@@ -46,10 +47,21 @@ class Monitor(Node):
         self.create_subscription(Bool, '/goal_reached', self._on_reached, tl)
         self.create_subscription(LaserScan, '/scan', self._on_scan, 10)
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
+        self.create_subscription(TFMessage, '/world/dynamic_pose', self._on_dyn_pose, 10)
         self.pub_goal_pose = self.create_publisher(PoseStamped, '/goal_pose', 10)
+        self.pub_ctrl = self.create_publisher(String, '/control_cmd', 10)
         self.odom_xy = (0.0, 0.0)
+        self.world_xy = None
+        self.max_abs_world = 0.0
         self.trace = []  # (odom_x, odom_y) sampled every ~2 s wall time
         self._last_trace = 0.0
+
+    def _on_dyn_pose(self, msg: TFMessage) -> None:
+        if msg.transforms:
+            tr = msg.transforms[0].transform
+            wx, wy = float(tr.translation.x), float(tr.translation.y)
+            self.world_xy = (wx, wy)
+            self.max_abs_world = max(self.max_abs_world, abs(wx), abs(wy))
 
     def _on_odom(self, msg: Odometry) -> None:
         self.odom_xy = (msg.pose.pose.position.x, msg.pose.pose.position.y)
@@ -73,6 +85,8 @@ def main() -> None:
     ap.add_argument('--goal-cell', default='5,5')
     ap.add_argument('--dynamic-goal-cell', default='',
                     help='optional second goal cell sent via /goal_pose after reaching --goal-cell')
+    ap.add_argument('--reset-before-dynamic', action='store_true',
+                    help='teleport robot back to start_pose before sending --dynamic-goal-cell')
     ap.add_argument('--obstacles', type=int, default=0)
     ap.add_argument('--obstacle-seed', type=int, default=3)
     ap.add_argument('--cnn', action='store_true')
@@ -109,6 +123,21 @@ def main() -> None:
                         )
                         info = json.load(open(info_path))
                         cells = {f"{c['r']},{c['c']}": (c['x'], c['y']) for c in info['cells']}
+                        if a.reset_before_dynamic:
+                            sp = info.get('start_pose') or info.get('start') or {}
+                            sx, sy, syaw = float(sp.get('x', -3.5)), float(sp.get('y', -3.5)), float(sp.get('yaw', 0.0))
+                            subprocess.run(
+                                ['gz', 'service', '-s', '/world/room_world/set_pose_vector',
+                                 '--reqtype', 'gz.msgs.Pose_V', '--reptype', 'gz.msgs.Boolean',
+                                 '--timeout', '1000', '--req',
+                                 f'pose: {{name: "xe_tu_hanh", position: {{x: {sx}, y: {sy}, z: 0.033}}, '
+                                 f'orientation: {{z: {math.sin(syaw*0.5)}, w: {math.cos(syaw*0.5)}}}}}'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            )
+                            mon.pub_ctrl.publish(
+                                String(data=json.dumps({'action': 'set_start', 'x': sx, 'y': sy, 'yaw': syaw}))
+                            )
+                            time.sleep(0.4)
                         gx, gy = cells[a.dynamic_goal_cell]
                         msg = PoseStamped()
                         msg.header.frame_id = 'world'
@@ -132,7 +161,8 @@ def main() -> None:
         text,
     )
     result = {'seed': a.seed, 'obstacles': a.obstacles, 'goal_reached': mon.reached,
-              'wall_sec': round(wall, 1), 'min_lidar_range_m': round(mon.min_range, 3)}
+              'wall_sec': round(wall, 1), 'min_lidar_range_m': round(mon.min_range, 3),
+              'max_abs_world_m': round(mon.max_abs_world, 3)}
     if a.dynamic_goal_cell:
         result['first_leg_reached'] = first_leg_reached
         result['goals_reached_count'] = len(matches)

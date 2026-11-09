@@ -54,3 +54,54 @@ def test_unreachable_and_trivial():
     assert plan_cell_path({'a': [], 'b': []}, 'a', 'b') is None
     assert plan_cell_path({'a': []}, 'a', 'a') == ['a']
     assert math.isclose(path_length({'a': (0, 0)}, ['a']), 0.0)
+
+
+def test_dynamic_pose_overrides_stale_odom_after_reset():
+    import json
+    from geometry_msgs.msg import TransformStamped
+    from nav_msgs.msg import Odometry
+    import rclpy
+    from std_msgs.msg import String
+    from tf2_msgs.msg import TFMessage
+    from xe_tu_hanh.avoid_obstacle import AvoidObstacleNode
+
+    rclpy.init()
+    try:
+        node = AvoidObstacleNode()
+        node.maze_graph_loaded = True
+        node.maze_start_pose = (-3.5, -3.5, 0.0)
+        node.goal_world_xy = (3.5, 3.5)
+
+        # Simulate stale wheel odometry still reporting (7.0, 7.0) -> world (3.5, 3.5)
+        odom = Odometry()
+        odom.pose.pose.position.x = 7.0
+        odom.pose.pose.position.y = 7.0
+        odom.pose.pose.orientation.w = 1.0
+        node.on_odom(odom)
+
+        # User clicks Reset -> teleported back to (-3.5, -3.5)
+        node.on_control_cmd(
+            String(data=json.dumps({'action': 'set_start', 'x': -3.5, 'y': -3.5, 'yaw': 0.0}))
+        )
+        assert node.goal_reached is False
+        assert node._get_world_pose()[:2] == pytest.approx((-3.5, -3.5))
+
+        # Stale odom arrives immediately after reset -> must NOT trigger goal_reached or jump pose
+        node.on_odom(odom)
+        assert node.goal_reached is False
+        assert node._get_world_pose()[:2] == pytest.approx((-3.5, -3.5))
+
+        # Gazebo /world/dynamic_pose updates as robot drives to (-3.5, -1.3) while odom says (7.0, 9.2)
+        node.pose_hold_until_wall = 0.0
+        tf_msg = TFMessage()
+        tr = TransformStamped()
+        tr.transform.translation.x = -3.5
+        tr.transform.translation.y = -1.3
+        tr.transform.rotation.w = 1.0
+        tf_msg.transforms.append(tr)
+        node.on_dynamic_pose(tf_msg)
+        assert node._get_world_pose()[:2] == pytest.approx((-3.5, -1.3))
+        node.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()

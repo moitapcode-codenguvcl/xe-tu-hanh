@@ -3,22 +3,26 @@
 
 Features:
   - Modern dark-slate 2D canvas rendering the world walls, obstacles (color-coded by type),
-    maze cell grid with hover highlight, robot chassis + heading arrow, driven trajectory trail,
-    start pad (green), goal beacon (red), and shortest route `/planned_path` (emerald).
+    maze cell grid with route tinting & hover highlight, 4-wheeled robot chassis + heading arrow,
+    driven trajectory trail, start pad (green), goal beacon (red), and shortest route `/planned_path`.
+  - Uses exact Gazebo physical ground-truth pose (`/world/dynamic_pose`) with TF/odom fallback so
+    wheel slip or teleport/reset never causes wall-crossing drift.
   - Left-click anywhere on the map (or pick a cell / enter X,Y) -> set new Goal & auto-plan route.
   - Right-click anywhere on the map -> teleport robot there as new Start & replan.
   - 1-click buttons:
-      * "Di toi dich (Set Goal)"
-      * "Tinh lai duong di (Replan)"
-      * "Reset ve diem dau (Reset Robot)"
+      * "Di toi Dich da chon (Go to Goal)"
+      * "Tinh lai duong ngan nhat (Replan)"
       * "Tam dung / Tiep tuc (Pause / Resume)"
-      * "Luu ban do SLAM (Save Map)"
+      * "Reset xe ve Diem Dau (Start)"
+      * "Xoa vet quy dao tren ban do"
+      * "Luu ban do SLAM (maps/live_map)"
 """
 
 import json
 import math
 import os
 import subprocess
+import time
 import tkinter as tk
 from tkinter import ttk
 from typing import Dict, List, Optional, Tuple
@@ -30,6 +34,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
+from tf2_msgs.msg import TFMessage
 import tf2_ros
 from xe_tu_hanh.world_geometry import (
     nearest_cell,
@@ -70,6 +75,9 @@ class ControlPanelNode(Node):
             Bool, '/goal_reached', self._on_reached, latched_qos
         )
         self.sub_odom = self.create_subscription(Odometry, '/odom', self._on_odom, 10)
+        self.sub_dyn_pose = self.create_subscription(
+            TFMessage, '/world/dynamic_pose', self._on_dynamic_pose, 10
+        )
         self.sub_state = self.create_subscription(String, '/avoid_state', self._on_state, 10)
         self.sub_class = self.create_subscription(String, '/obstacle_class', self._on_class, 10)
 
@@ -89,6 +97,8 @@ class ControlPanelNode(Node):
         self.world_bounds: Tuple[float, float, float, float] = (-4.5, -4.5, 4.5, 4.5)
 
         self.robot_world_pose: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.gz_world_pose: Optional[Tuple[float, float, float]] = None
+        self.teleport_cooldown_until: float = 0.0
         self.odom_xy_yaw: Tuple[float, float, float] = (0.0, 0.0, 0.0)
         self.planned_world_pts: List[Tuple[float, float]] = []
         self.trail_world_pts: List[Tuple[float, float]] = []
@@ -150,27 +160,41 @@ class ControlPanelNode(Node):
         wy = sy + mx * s + my * c
         return wx, wy, normalize_angle(syaw + myaw)
 
+    def _on_dynamic_pose(self, msg: TFMessage) -> None:
+        if not msg.transforms or time.monotonic() < self.teleport_cooldown_until:
+            return
+        tr = msg.transforms[0].transform
+        q = tr.rotation
+        self.gz_world_pose = (
+            float(tr.translation.x),
+            float(tr.translation.y),
+            quat_to_yaw(float(q.x), float(q.y), float(q.z), float(q.w)),
+        )
+
     def update_robot_pose_from_tf(self) -> None:
-        pose: Optional[Tuple[float, float, float]] = None
-        try:
-            if self.tf_buffer.can_transform('world', 'base_link', rclpy.time.Time()):
-                t = self.tf_buffer.lookup_transform('world', 'base_link', rclpy.time.Time())
-                q = t.transform.rotation
-                pose = (
-                    float(t.transform.translation.x),
-                    float(t.transform.translation.y),
-                    quat_to_yaw(q.x, q.y, q.z, q.w),
-                )
-            elif self.tf_buffer.can_transform('map', 'base_link', rclpy.time.Time()):
-                t = self.tf_buffer.lookup_transform('map', 'base_link', rclpy.time.Time())
-                q = t.transform.rotation
-                pose = self.map_to_world(
-                    float(t.transform.translation.x),
-                    float(t.transform.translation.y),
-                    quat_to_yaw(q.x, q.y, q.z, q.w),
-                )
-        except Exception:
-            pass
+        if time.monotonic() < self.teleport_cooldown_until:
+            return
+        pose: Optional[Tuple[float, float, float]] = self.gz_world_pose
+        if pose is None:
+            try:
+                if self.tf_buffer.can_transform('world', 'base_link', rclpy.time.Time()):
+                    t = self.tf_buffer.lookup_transform('world', 'base_link', rclpy.time.Time())
+                    q = t.transform.rotation
+                    pose = (
+                        float(t.transform.translation.x),
+                        float(t.transform.translation.y),
+                        quat_to_yaw(q.x, q.y, q.z, q.w),
+                    )
+                elif self.tf_buffer.can_transform('map', 'base_link', rclpy.time.Time()):
+                    t = self.tf_buffer.lookup_transform('map', 'base_link', rclpy.time.Time())
+                    q = t.transform.rotation
+                    pose = self.map_to_world(
+                        float(t.transform.translation.x),
+                        float(t.transform.translation.y),
+                        quat_to_yaw(q.x, q.y, q.z, q.w),
+                    )
+            except Exception:
+                pass
         if pose is None:
             pose = self.map_to_world(*self.odom_xy_yaw)
         self.robot_world_pose = pose
@@ -179,12 +203,12 @@ class ControlPanelNode(Node):
         else:
             lx, ly = self.trail_world_pts[-1]
             step = math.hypot(pose[0] - lx, pose[1] - ly)
-            if 0.02 <= step <= 0.80:
+            if 0.02 <= step <= 0.70:
                 self.travelled_m += step
                 self.trail_world_pts.append((pose[0], pose[1]))
                 if len(self.trail_world_pts) > 600:
                     self.trail_world_pts = self.trail_world_pts[-600:]
-            elif step > 0.80:  # teleported / reset
+            elif step > 0.70:
                 self.trail_world_pts = [(pose[0], pose[1])]
 
     def _on_odom(self, msg: Odometry) -> None:
@@ -260,6 +284,7 @@ class ControlPanelNode(Node):
                 wyaw = math.atan2(self.goal_world_xy[1] - wy, self.goal_world_xy[0] - wx)
             else:
                 wyaw = self.initial_start_pose[2]
+        self.teleport_cooldown_until = time.monotonic() + 0.40
         self.pub_cmd_vel.publish(Twist())
         if self.gz_node is not None:
             try:
@@ -279,6 +304,7 @@ class ControlPanelNode(Node):
                 self.get_logger().warning(f'Gazebo set_pose_vector warning: {exc}')
 
         self.active_start_pose = (wx, wy, wyaw)
+        self.gz_world_pose = (wx, wy, wyaw)
         self.robot_world_pose = (wx, wy, wyaw)
         self.trail_world_pts = [(wx, wy)]
         self.travelled_m = 0.0
@@ -294,7 +320,7 @@ class ControlPanelGUI:
 
     BG_MAIN = '#0f172a'
     BG_CARD = '#1e293b'
-    BG_CANVAS = '#0b1120'
+    BG_CANVAS = '#090f1d'
     FG_TEXT = '#f8fafc'
     FG_MUTED = '#94a3b8'
     ACCENT_BLUE = '#38bdf8'
@@ -308,14 +334,14 @@ class ControlPanelGUI:
         self.root = tk.Tk()
         self.root.title('Bảng Điều Khiển Xe Tự Hành 4 Bánh — ROS 2 & Gazebo')
         self.root.configure(bg=self.BG_MAIN)
-        self.root.geometry('980x660')
-        self.root.minsize(880, 580)
+        self.root.geometry('1050x700')
+        self.root.minsize(950, 620)
 
         self.canvas_size = 560
         self.hover_world_xy: Optional[Tuple[float, float]] = None
         self.hover_cell_k: Optional[str] = None
         self.status_banner_text = tk.StringVar(
-            value='💡 Click Trái lên bản đồ để chọn Đích (Goal)  |  Click Phải để dịch chuyển Xe tới vị trí mới'
+            value='[HƯỚNG DẪN] Click Trái lên bản đồ để chọn Đích (Goal)  |  Click Phải để dịch chuyển Xe tới vị trí mới'
         )
 
         self._build_layout()
@@ -324,13 +350,13 @@ class ControlPanelGUI:
     def _build_layout(self) -> None:
         # Top header bar
         header = tk.Frame(self.root, bg='#020617', padx=16, pady=10)
-        header.pack(fill=tk.X)
+        header.pack(fill=tk.X, side=tk.TOP)
         tk.Label(
             header,
-            text='🚗  TRUNG TÂM ĐIỀU KHIỂN & DẪN ĐƯỜNG XE TỰ HÀNH',
+            text='▲  TRUNG TÂM ĐIỀU KHIỂN & DẪN ĐƯỜNG XE TỰ HÀNH',
             bg='#020617',
             fg=self.FG_TEXT,
-            font=('Segoe UI', 13, 'bold'),
+            font=('Segoe UI', 12, 'bold'),
         ).pack(side=tk.LEFT)
         mode_txt = f"Bản đồ: {self.node.layout.upper()} (seed={self.node.seed})"
         tk.Label(
@@ -339,61 +365,72 @@ class ControlPanelGUI:
             bg='#1e293b',
             fg=self.ACCENT_BLUE,
             font=('Segoe UI', 10, 'bold'),
-            padx=10,
-            pady=3,
+            padx=12,
+            pady=4,
         ).pack(side=tk.RIGHT)
+
+        # Bottom status bar (packed before body so it is never clipped)
+        footer = tk.Frame(self.root, bg='#020617', padx=14, pady=6)
+        footer.pack(fill=tk.X, side=tk.BOTTOM)
+        tk.Label(
+            footer, textvariable=self.status_banner_text, bg='#020617', fg=self.FG_MUTED,
+            font=('Segoe UI', 9),
+        ).pack(side=tk.LEFT)
 
         # Main body: Left 2D interactive map + Right control deck
         body = tk.Frame(self.root, bg=self.BG_MAIN, padx=14, pady=10)
         body.pack(fill=tk.BOTH, expand=True)
 
-        left_frame = tk.Frame(body, bg=self.BG_CARD, padx=10, pady=10, highlightthickness=1,
-                              highlightbackground='#334155')
+        # Right column: Telemetry cards + Action controls (packed before left_frame so width is fixed)
+        right = tk.Frame(body, bg=self.BG_MAIN, width=385)
+        right.pack(side=tk.RIGHT, fill=tk.Y, padx=(12, 0))
+        right.pack_propagate(False)
+
+        left_frame = tk.Frame(
+            body, bg=self.BG_CARD, padx=10, pady=10, highlightthickness=1, highlightbackground='#334155'
+        )
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.canvas = tk.Canvas(
-            left_frame,
-            width=self.canvas_size,
-            height=self.canvas_size,
-            bg=self.BG_CANVAS,
-            highlightthickness=0,
-            cursor='crosshair',
-        )
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas.bind('<Button-1>', self._on_left_click)
-        self.canvas.bind('<Button-3>', self._on_right_click)
-        self.canvas.bind('<Shift-Button-1>', self._on_right_click)
-        self.canvas.bind('<Motion>', self._on_mouse_move)
-        self.canvas.bind('<Leave>', self._on_mouse_leave)
-
+        # Pack legend at BOTTOM of left_frame first so canvas never squeezes it out
         legend = tk.Frame(left_frame, bg=self.BG_CARD, pady=4)
-        legend.pack(fill=tk.X)
+        legend.pack(side=tk.BOTTOM, fill=tk.X)
         for color, lbl in [
             (self.ACCENT_GREEN, '● Điểm đầu & Đường ngắn nhất'),
             (self.ACCENT_RED, '● Điểm đích (Goal)'),
-            (self.ACCENT_BLUE, '▲ Xe tự hành & Quỹ đạo đã đi'),
+            (self.ACCENT_BLUE, '▲ Xe tự hành & Quỹ đạo'),
             (self.ACCENT_AMBER, '■ Vật cản'),
         ]:
             tk.Label(
                 legend, text=lbl, bg=self.BG_CARD, fg=color, font=('Segoe UI', 9, 'bold'), padx=6
             ).pack(side=tk.LEFT)
 
-        # Right column: Telemetry cards + Action controls
-        right = tk.Frame(body, bg=self.BG_MAIN, width=340, padx=12)
-        right.pack(side=tk.RIGHT, fill=tk.Y)
-        right.pack_propagate(False)
+        self.canvas = tk.Canvas(
+            left_frame,
+            width=self.canvas_size,
+            height=self.canvas_size,
+            bg=self.BG_CANVAS,
+            highlightthickness=1,
+            highlightbackground='#1e293b',
+            cursor='crosshair',
+        )
+        self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.canvas.bind('<Button-1>', self._on_left_click)
+        self.canvas.bind('<Button-3>', self._on_right_click)
+        self.canvas.bind('<Shift-Button-1>', self._on_right_click)
+        self.canvas.bind('<Motion>', self._on_mouse_move)
+        self.canvas.bind('<Leave>', self._on_mouse_leave)
 
         # 1. Telemetry Card
-        card_tele = self._make_card(right, '📊 TRẠNG THÁI THỜI GIAN THỰC')
+        card_tele = self._make_card(right, '■  TRẠNG THÁI THỜI GIAN THỰC')
         self.lbl_state = self._make_metric_row(card_tele, 'Trạng thái FSM:', 'FORWARD', self.ACCENT_GREEN)
         self.lbl_cnn = self._make_metric_row(card_tele, 'Nhận diện CNN:', 'none (100%)', self.ACCENT_BLUE)
-        self.lbl_pose = self._make_metric_row(card_tele, 'Vị trí xe (x, y):', '(0.00, 0.00)', self.FG_TEXT)
-        self.lbl_dist = self._make_metric_row(card_tele, 'Cách đích:', '-- m', self.ACCENT_AMBER)
-        self.lbl_route = self._make_metric_row(card_tele, 'Đã đi / Tối ưu:', '0.0m / 0.0m', self.FG_TEXT)
-        self.lbl_eff = self._make_metric_row(card_tele, 'Hiệu suất đường:', '--', self.ACCENT_PURPLE)
+        self.lbl_pose = self._make_metric_row(card_tele, 'Vị trí (x, y, góc):', '(0.00, 0.00, 0°)', self.FG_TEXT)
+        self.lbl_dist = self._make_metric_row(card_tele, 'Khoảng cách đích:', '-- m', self.ACCENT_AMBER)
+        self.lbl_route = self._make_metric_row(card_tele, 'Đã đi / Tối ưu:', '0.00 / 0.00 m', self.FG_TEXT)
+        self.lbl_eff = self._make_metric_row(card_tele, 'Hiệu suất đường:', '-- %', self.ACCENT_PURPLE)
 
         # 2. Goal Picker Card
-        card_goal = self._make_card(right, '🎯 CHỌN ĐIỂM ĐẾN (GOAL)')
+        card_goal = self._make_card(right, '●  CHỌN ĐIỂM ĐẾN (GOAL)')
         if self.node.cells_xy:
             row_cell = tk.Frame(card_goal, bg=self.BG_CARD)
             row_cell.pack(fill=tk.X, pady=3)
@@ -413,61 +450,66 @@ class ControlPanelGUI:
 
         row_xy = tk.Frame(card_goal, bg=self.BG_CARD)
         row_xy.pack(fill=tk.X, pady=4)
-        tk.Label(row_xy, text='Tọa độ X, Y (m):', bg=self.BG_CARD, fg=self.FG_MUTED,
-                 font=('Segoe UI', 9)).pack(side=tk.LEFT)
+        tk.Label(
+            row_xy, text='Tọa độ đích (m):', bg=self.BG_CARD, fg=self.FG_MUTED, font=('Segoe UI', 9)
+        ).pack(side=tk.LEFT)
         gx0 = self.node.goal_world_xy[0] if self.node.goal_world_xy else 3.5
         gy0 = self.node.goal_world_xy[1] if self.node.goal_world_xy else 3.5
-        self.entry_y = tk.Entry(row_xy, width=7, bg='#0f172a', fg=self.FG_TEXT,
-                                insertbackground=self.FG_TEXT, relief=tk.FLAT)
+        self.entry_y = tk.Entry(
+            row_xy, width=7, bg='#0f172a', fg=self.FG_TEXT, insertbackground=self.FG_TEXT,
+            relief=tk.FLAT, highlightthickness=1, highlightbackground='#475569',
+            font=('Consolas', 10),
+        )
         self.entry_y.insert(0, f'{gy0:.2f}')
-        self.entry_y.pack(side=tk.RIGHT, padx=(4, 0))
-        self.entry_x = tk.Entry(row_xy, width=7, bg='#0f172a', fg=self.FG_TEXT,
-                                insertbackground=self.FG_TEXT, relief=tk.FLAT)
+        self.entry_y.pack(side=tk.RIGHT, padx=(2, 0))
+        tk.Label(row_xy, text='Y:', bg=self.BG_CARD, fg=self.FG_MUTED, font=('Segoe UI', 9)).pack(
+            side=tk.RIGHT, padx=(8, 2)
+        )
+        self.entry_x = tk.Entry(
+            row_xy, width=7, bg='#0f172a', fg=self.FG_TEXT, insertbackground=self.FG_TEXT,
+            relief=tk.FLAT, highlightthickness=1, highlightbackground='#475569',
+            font=('Consolas', 10),
+        )
         self.entry_x.insert(0, f'{gx0:.2f}')
-        self.entry_x.pack(side=tk.RIGHT)
+        self.entry_x.pack(side=tk.RIGHT, padx=(2, 0))
+        tk.Label(row_xy, text='X:', bg=self.BG_CARD, fg=self.FG_MUTED, font=('Segoe UI', 9)).pack(
+            side=tk.RIGHT, padx=(4, 2)
+        )
 
         self._make_button(
-            card_goal, '🚀  Đi tới Đích đã chọn', '#059669', '#047857', self._on_btn_go_goal
+            card_goal, '▶  Đi tới Đích đã chọn (Go to Goal)', '#059669', '#047857', self._on_btn_go_goal
         ).pack(fill=tk.X, pady=(6, 2))
 
         # 3. Quick Control Buttons Card
-        card_act = self._make_card(right, '⚡ ĐIỀU KHIỂN NHANH')
+        card_act = self._make_card(right, '⚡  ĐIỀU KHIỂN NHANH')
         self._make_button(
-            card_act, '🔄  Tính lại đường đi mới (Replan)', '#0284c7', '#0369a1',
+            card_act, '↻  Tính lại đường ngắn nhất (Replan)', '#0284c7', '#0369a1',
             self._on_btn_replan,
         ).pack(fill=tk.X, pady=3)
 
         self.btn_pause = self._make_button(
-            card_act, '⏸  Tạm dừng xe (Pause)', '#d97706', '#b45309', self._on_btn_pause
+            card_act, '||  Tạm dừng xe (Pause)', '#d97706', '#b45309', self._on_btn_pause
         )
         self.btn_pause.pack(fill=tk.X, pady=3)
 
         self._make_button(
-            card_act, '⏮  Reset xe về Điểm Đầu', '#e11d48', '#be123c', self._on_btn_reset_start
+            card_act, '<<  Reset xe về Điểm Đầu (Start)', '#e11d48', '#be123c', self._on_btn_reset_start
         ).pack(fill=tk.X, pady=3)
 
         self._make_button(
-            card_act, '🧹  Xóa vết quỹ đạo trên bản đồ', '#475569', '#334155', self._on_btn_clear_trail
+            card_act, '×  Xóa vết quỹ đạo trên bản đồ', '#475569', '#334155', self._on_btn_clear_trail
         ).pack(fill=tk.X, pady=3)
 
         self._make_button(
-            card_act, '💾  Lưu bản đồ SLAM (maps/live_map)', '#7c3aed', '#6d28d9', self._on_btn_save_map
+            card_act, '[+] Lưu bản đồ SLAM (maps/live_map)', '#7c3aed', '#6d28d9', self._on_btn_save_map
         ).pack(fill=tk.X, pady=3)
-
-        # Bottom status bar
-        footer = tk.Frame(self.root, bg='#020617', padx=14, pady=6)
-        footer.pack(fill=tk.X, side=tk.BOTTOM)
-        tk.Label(
-            footer, textvariable=self.status_banner_text, bg='#020617', fg=self.FG_MUTED,
-            font=('Segoe UI', 9),
-        ).pack(side=tk.LEFT)
 
     def _make_card(self, parent: tk.Widget, title: str) -> tk.Frame:
         card = tk.Frame(parent, bg=self.BG_CARD, padx=12, pady=9, highlightthickness=1,
                         highlightbackground='#334155')
         card.pack(fill=tk.X, pady=(0, 10))
         tk.Label(
-            card, text=title, bg=self.BG_CARD, fg=self.FG_MUTED, font=('Segoe UI', 9, 'bold')
+            card, text=title, bg=self.BG_CARD, fg=self.ACCENT_BLUE, font=('Segoe UI', 9, 'bold')
         ).pack(anchor='w', pady=(0, 5))
         return card
 
@@ -540,13 +582,13 @@ class ControlPanelGUI:
         gx, gy, tag = self._snap_goal(wx, wy)
         self._set_entries(gx, gy)
         self.node.send_goal_world(gx, gy)
-        self.status_banner_text.set(f'✅ Đã đặt Điểm Đến mới tại {tag} -> tự động vẽ đường ngắn nhất!')
+        self.status_banner_text.set(f'[OK] Đã đặt Điểm Đến mới tại {tag} -> tự động vẽ đường ngắn nhất!')
 
     def _on_right_click(self, event) -> None:
         wx, wy = self._c2w(event.x, event.y)
         sx, sy, tag = self._snap_goal(wx, wy)
         self.node.teleport_robot_world(sx, sy)
-        self.status_banner_text.set(f'⏮ Đã dịch chuyển xe (Điểm Đầu mới) tới {tag} và tính lại đường đi!')
+        self.status_banner_text.set(f'[<<] Đã dịch chuyển xe (Điểm Đầu mới) tới {tag} và tính lại đường đi!')
 
     def _on_mouse_move(self, event) -> None:
         wx, wy = self._c2w(event.x, event.y)
@@ -563,7 +605,7 @@ class ControlPanelGUI:
             gx, gy = self.node.cells_xy[k]
             self._set_entries(gx, gy)
             self.node.send_goal_world(gx, gy)
-            self.status_banner_text.set(f'🎯 Đã chọn ô đích ({k}) -> đang dẫn xe tới ({gx:.2f}, {gy:.2f})')
+            self.status_banner_text.set(f'[GOAL] Đã chọn ô đích ({k}) -> đang dẫn xe tới ({gx:.2f}, {gy:.2f})')
 
     def _set_entries(self, gx: float, gy: float) -> None:
         self.entry_x.delete(0, tk.END)
@@ -576,36 +618,36 @@ class ControlPanelGUI:
             gx = float(self.entry_x.get())
             gy = float(self.entry_y.get())
             self.node.send_goal_world(gx, gy)
-            self.status_banner_text.set(f'🚀 Đã gửi Điểm Đến ({gx:.2f}, {gy:.2f})!')
+            self.status_banner_text.set(f'[GO] Đã gửi Điểm Đến ({gx:.2f}, {gy:.2f})!')
         except ValueError:
-            self.status_banner_text.set('⚠️ Tọa độ X, Y không hợp lệ!')
+            self.status_banner_text.set('[!] Tọa độ X, Y không hợp lệ!')
 
     def _on_btn_replan(self) -> None:
         self.node.send_replan()
-        self.status_banner_text.set('🔄 Đã tính lại đường đi ngắn nhất từ vị trí hiện tại của xe!')
+        self.status_banner_text.set('[REPLAN] Đã tính lại đường đi ngắn nhất từ vị trí hiện tại của xe!')
 
     def _on_btn_pause(self) -> None:
         self.node.toggle_pause()
         if self.node.paused:
             self.btn_pause.configure(text='▶  Tiếp tục chạy (Resume)', bg='#059669')
-            self.status_banner_text.set('⏸ Đã tạm dừng xe.')
+            self.status_banner_text.set('[PAUSE] Đã tạm dừng xe.')
         else:
-            self.btn_pause.configure(text='⏸  Tạm dừng xe (Pause)', bg='#d97706')
-            self.status_banner_text.set('▶ Xe tiếp tục di chuyển.')
+            self.btn_pause.configure(text='||  Tạm dừng xe (Pause)', bg='#d97706')
+            self.status_banner_text.set('[RESUME] Xe tiếp tục di chuyển.')
 
     def _on_btn_reset_start(self) -> None:
         sx, sy, syaw = self.node.initial_start_pose
         self.node.teleport_robot_world(sx, sy, syaw)
-        self.btn_pause.configure(text='⏸  Tạm dừng xe (Pause)', bg='#d97706')
+        self.btn_pause.configure(text='||  Tạm dừng xe (Pause)', bg='#d97706')
         self.status_banner_text.set(
-            f'⏮ Đã Reset xe về vị trí xuất phát ({sx:.2f}, {sy:.2f}) và tính lại đường đi!'
+            f'[RESET] Đã đưa xe về Điểm Xuất Phát ({sx:.2f}, {sy:.2f}) và tính lại đường đi!'
         )
 
     def _on_btn_clear_trail(self) -> None:
         rx, ry, _ = self.node.robot_world_pose
         self.node.trail_world_pts = [(rx, ry)]
         self.node.travelled_m = 0.0
-        self.status_banner_text.set('🧹 Đã xóa vết quỹ đạo và đặt lại bộ đếm quãng đường.')
+        self.status_banner_text.set('[CLEAR] Đã xóa vết quỹ đạo và đặt lại bộ đếm quãng đường.')
 
     def _on_btn_save_map(self) -> None:
         try:
@@ -615,11 +657,11 @@ class ControlPanelGUI:
             if os.path.isfile(script):
                 subprocess.Popen(['bash', script, 'live_map'], stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
-                self.status_banner_text.set('💾 Đang lưu bản đồ SLAM vào maps/live_map.{pgm,yaml}...')
+                self.status_banner_text.set('[SLAM] Đang lưu bản đồ SLAM vào maps/live_map.{pgm,yaml}...')
             else:
-                self.status_banner_text.set('⚠️ Không tìm thấy scripts/save_map.sh')
+                self.status_banner_text.set('[!] Không tìm thấy scripts/save_map.sh')
         except Exception as exc:
-            self.status_banner_text.set(f'⚠️ Lỗi lưu bản đồ: {exc}')
+            self.status_banner_text.set(f'[!] Lỗi lưu bản đồ: {exc}')
 
     # ------------------------------------------------------------------
     # Canvas Rendering & Periodic ROS Spin
@@ -627,27 +669,36 @@ class ControlPanelGUI:
     def _draw_map(self) -> None:
         c = self.canvas
         c.delete('all')
-        w = max(100, c.winfo_width())
-        h = max(100, c.winfo_height())
+
+        # Find which cells belong to the planned route for subtle floor highlighting
+        route_cells = set()
+        if self.node.cells_xy and self.node.planned_world_pts:
+            for wx, wy in self.node.planned_world_pts:
+                ck = nearest_cell(self.node.cells_xy, wx, wy)
+                if ck is not None:
+                    route_cells.add(ck)
 
         # 1. Subtle coordinate grid
         for g in range(-4, 5):
             x1, y1 = self._w2c(g, -4.5)
             x2, y2 = self._w2c(g, 4.5)
-            c.create_line(x1, y1, x2, y2, fill='#131c31', width=1)
+            c.create_line(x1, y1, x2, y2, fill='#111a2e', width=1)
             x3, y3 = self._w2c(-4.5, g)
             x4, y4 = self._w2c(4.5, g)
-            c.create_line(x3, y3, x4, y4, fill='#131c31', width=1)
+            c.create_line(x3, y3, x4, y4, fill='#111a2e', width=1)
 
-        # 2. Maze cell labels & hover cell highlight
-        half_cell = self.node.cell_size * 0.46
+        # 2. Maze cell tiles, route shading & hover cell highlight
+        half_cell = self.node.cell_size * 0.47
         for k, (wx, wy) in self.node.cells_xy.items():
             px0, py0 = self._w2c(wx - half_cell, wy + half_cell)
             px1, py1 = self._w2c(wx + half_cell, wy - half_cell)
             if k == self.hover_cell_k:
                 c.create_rectangle(px0, py0, px1, py1, fill='#1e3a5f', outline='#38bdf8', width=1)
+            elif k in route_cells:
+                c.create_rectangle(px0, py0, px1, py1, fill='#072624', outline='#0d3b38', width=1)
             tx, ty = self._w2c(wx, wy)
-            c.create_text(tx, ty, text=k, fill='#334155', font=('Consolas', 8, 'bold'))
+            lbl_col = '#64748b' if (k in route_cells or k == self.hover_cell_k) else '#334155'
+            c.create_text(tx, ty, text=k, fill=lbl_col, font=('Consolas', 8, 'bold'))
 
         # 3. Walls & Obstacles from SDF primitives
         for p in self.node.prims:
@@ -683,38 +734,57 @@ class ControlPanelGUI:
                 px, py = self._w2c(wx, wy)
                 c.create_oval(px - 3, py - 3, px + 3, py + 3, fill='#6ee7b7', outline='')
 
-        # 5. Driven Trajectory Trail (sky-blue dashed/solid line)
+        # 5. Driven Trajectory Trail (sky-blue line)
         if len(self.node.trail_world_pts) >= 2:
             trail_px = []
             for wx, wy in self.node.trail_world_pts:
                 trail_px.extend(self._w2c(wx, wy))
-            c.create_line(*trail_px, fill='#0ea5e9', width=2, capstyle=tk.ROUND)
+            c.create_line(*trail_px, fill='#38bdf8', width=2, capstyle=tk.ROUND)
 
         # 6. Start Pad (Green ring)
         sx, sy, _ = self.node.active_start_pose
         spx, spy = self._w2c(sx, sy)
-        c.create_oval(spx - 10, spy - 10, spx + 10, spy + 10, fill='#059669', outline='#a7f3d0', width=2)
+        c.create_oval(spx - 11, spy - 11, spx + 11, spy + 11, fill='#059669', outline='#a7f3d0', width=2)
         c.create_text(spx, spy, text='S', fill='#ffffff', font=('Segoe UI', 8, 'bold'))
 
         # 7. Goal Beacon (Red target ring)
         if self.node.goal_world_xy is not None:
             gx, gy = self.node.goal_world_xy
             gpx, gpy = self._w2c(gx, gy)
-            c.create_oval(gpx - 14, gpy - 14, gpx + 14, gpy + 14, outline=self.ACCENT_RED, width=2)
+            c.create_oval(gpx - 15, gpy - 15, gpx + 15, gpy + 15, outline=self.ACCENT_RED, width=2)
             c.create_oval(gpx - 9, gpy - 9, gpx + 9, gpy + 9, fill=self.ACCENT_RED, outline='#fecdd3', width=2)
             c.create_text(gpx, gpy, text='G', fill='#ffffff', font=('Segoe UI', 8, 'bold'))
 
-        # 8. Robot Chassis + Heading Arrow
+        # 8. 4-Wheeled Robot Chassis + LiDAR Turret + Heading Arrow
         rx, ry, ryaw = self.node.robot_world_pose
         rpx, rpy = self._w2c(rx, ry)
-        hx, hy = 0.16, 0.12
         cs, sn = math.cos(ryaw), math.sin(ryaw)
+
+        # Draw 4 wheels around the chassis
+        for wx_off, wy_off in [(0.11, 0.13), (0.11, -0.13), (-0.11, 0.13), (-0.11, -0.13)]:
+            w_pts = []
+            for lx, ly in [(-0.05, -0.025), (0.05, -0.025), (0.05, 0.025), (-0.05, 0.025)]:
+                px_w = rx + (wx_off + lx) * cs - (wy_off + ly) * sn
+                py_w = ry + (wx_off + lx) * sn + (wy_off + ly) * cs
+                w_pts.extend(self._w2c(px_w, py_w))
+            c.create_polygon(*w_pts, fill='#0f172a', outline='#94a3b8', width=1)
+
+        hx, hy = 0.16, 0.11
         body_px = []
         for lx, ly in [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]:
             body_px.extend(self._w2c(rx + lx * cs - ly * sn, ry + lx * sn + ly * cs))
         c.create_polygon(*body_px, fill='#0284c7', outline='#e0f2fe', width=2)
-        tip_x, tip_y = self._w2c(rx + 0.28 * cs, ry + 0.28 * sn)
+        c.create_oval(rpx - 4, rpy - 4, rpx + 4, rpy + 4, fill='#0f172a', outline='#38bdf8', width=1)
+        tip_x, tip_y = self._w2c(rx + 0.29 * cs, ry + 0.29 * sn)
         c.create_line(rpx, rpy, tip_x, tip_y, fill='#38bdf8', width=3, arrow=tk.LAST)
+
+        # 9. Hover coordinate HUD overlay in top-left of canvas
+        if self.hover_world_xy is not None:
+            hwx, hwy = self.hover_world_xy
+            cell_txt = f' | ô ({self.hover_cell_k})' if self.hover_cell_k else ''
+            hud = f'Con trỏ: ({hwx:+.2f}m, {hwy:+.2f}m){cell_txt}'
+            c.create_rectangle(8, 8, 255, 30, fill='#0f172a', outline='#334155', width=1)
+            c.create_text(16, 19, anchor='w', text=hud, fill='#cbd5e1', font=('Consolas', 9))
 
     def _update_labels(self) -> None:
         rx, ry, ryaw = self.node.robot_world_pose
@@ -753,10 +823,10 @@ class ControlPanelGUI:
 
         trav = self.node.travelled_m
         opt = self.node.optimal_m
-        self.lbl_route.configure(text=f'{trav:.2f} m / {opt:.2f} m')
+        self.lbl_route.configure(text=f'{trav:.2f} / {opt:.2f} m')
         if opt > 0.1 and trav > 0.2:
             ratio = min(1.0, opt / trav) * 100.0
-            self.lbl_eff.configure(text=f'{ratio:.0f}% (Tối ưu / Thực tế)')
+            self.lbl_eff.configure(text=f'{ratio:.0f}% (Tối ưu)')
         else:
             self.lbl_eff.configure(text='-- %')
 
