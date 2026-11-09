@@ -105,3 +105,40 @@ def test_dynamic_pose_overrides_stale_odom_after_reset():
     finally:
         if rclpy.ok():
             rclpy.shutdown()
+
+
+def test_control_panel_run_history_and_waypoints_and_manual_jog():
+    import rclpy
+    from std_msgs.msg import Bool
+    from xe_tu_hanh.control_panel import ControlPanelNode
+
+    rclpy.init()
+    try:
+        panel = ControlPanelNode()
+        panel.send_goal_world(0.7, -3.5)
+        panel.enqueue_waypoint(3.5, 3.5, 'ô (5,5)')
+        assert len(panel.waypoint_queue) == 1
+
+        # Simulate robot driving 4.2m along a 4.2m optimal route and reaching leg 1 goal
+        panel.optimal_m = 4.2
+        panel.travelled_m = 4.2
+        panel.trail_world_pts = [(-3.5, -3.5), (0.7, -3.5)]
+        panel._on_reached(Bool(data=True))
+
+        assert len(panel.run_history) == 1
+        assert panel.run_history[0]['eff'] == pytest.approx(100.0)
+        assert len(panel.prev_trail_world_pts) == 2
+
+        # Advance waypoint timer -> next waypoint (3.5, 3.5) should pop automatically
+        panel.next_waypoint_ready_at = 0.01
+        panel.update_robot_pose_from_tf()
+        assert len(panel.waypoint_queue) == 0
+        assert panel.goal_world_xy == pytest.approx((3.5, 3.5))
+
+        # Test manual WASD jog auto-pauses autonomous mode
+        panel.send_manual_jog(0.32, 0.0, duration=0.2)
+        assert panel.paused is True
+        panel.destroy_node()
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
