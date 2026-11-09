@@ -345,3 +345,85 @@ def map_to_world(pts, start: Tuple[float, float, float]):
     if pts.ndim == 2:
         return np.column_stack((sx + pts[:, 0] * c - pts[:, 1] * s, sy + pts[:, 0] * s + pts[:, 1] * c))
     return np.array([sx + pts[0] * c - pts[1] * s, sy + pts[0] * s + pts[1] * c])
+
+
+# ----------------------------------------------------------------------------------------
+# Maze cell-graph route planning (shared by goal_manager, avoid_obstacle and tests)
+# ----------------------------------------------------------------------------------------
+def nearest_cell(cells_xy: Dict[str, Tuple[float, float]], x: float, y: float) -> Optional[str]:
+    """Key ('r,c') of the maze cell whose centre is closest to the world point (x, y)."""
+    if not cells_xy:
+        return None
+    return min(cells_xy, key=lambda k: math.hypot(x - cells_xy[k][0], y - cells_xy[k][1]))
+
+
+def plan_cell_path(adj: Dict[str, List[str]], start_k: str, goal_k: str) -> Optional[List[str]]:
+    """Shortest route (fewest cells, BFS) from start_k to goal_k, both included. None if unreachable."""
+    if start_k == goal_k:
+        return [start_k]
+    prev = {start_k: None}
+    q = deque([start_k])
+    while q:
+        cur = q.popleft()
+        for nb in adj.get(cur, []):
+            if nb in prev:
+                continue
+            prev[nb] = cur
+            if nb == goal_k:
+                path = [nb]
+                while prev[path[-1]] is not None:
+                    path.append(prev[path[-1]])
+                return path[::-1]
+            q.append(nb)
+    return None
+
+
+def path_length(cells_xy: Dict[str, Tuple[float, float]], path: Sequence[str]) -> float:
+    """Total centre-to-centre length (m) of a cell route."""
+    return sum(
+        math.hypot(cells_xy[a][0] - cells_xy[b][0], cells_xy[a][1] - cells_xy[b][1])
+        for a, b in zip(path[:-1], path[1:])
+    )
+
+
+def polyline_length(pts: Sequence[Tuple[float, float]]) -> float:
+    """Total Euclidean length (m) of a 2D polyline [(x0, y0), (x1, y1), ...]."""
+    return sum(
+        math.hypot(b[0] - a[0], b[1] - a[1])
+        for a, b in zip(pts[:-1], pts[1:])
+    )
+
+
+def _snap_to_free(grid: 'WorldGrid', blocked: np.ndarray, xy: Tuple[float, float]) -> Tuple[float, float]:
+    """If (x, y) lies on a blocked cell, snap it to the nearest unblocked cell centre."""
+    iy, ix = grid.cell(*xy)
+    if 0 <= iy < grid.h and 0 <= ix < grid.w and not blocked[iy, ix]:
+        return xy
+    free_ys, free_xs = np.where(~blocked)
+    if len(free_ys) == 0:
+        return xy
+    d2 = (grid.X[free_ys, free_xs] - xy[0]) ** 2 + (grid.Y[free_ys, free_xs] - xy[1]) ** 2
+    idx = int(np.argmin(d2))
+    return float(grid.X[free_ys[idx], free_xs[idx]]), float(grid.Y[free_ys[idx], free_xs[idx]])
+
+
+def plan_world_path(
+    sdf_xml: str,
+    start_xy: Tuple[float, float],
+    goal_xy: Tuple[float, float],
+    inflate_radius: float = 0.24,
+) -> Optional[List[Tuple[float, float]]]:
+    """Plan a smooth collision-free shortest path in WORLD frame directly from an SDF string."""
+    prims = parse_sdf_primitives(sdf_xml)
+    if not prims:
+        return [start_xy, goal_xy]
+    grid = WorldGrid(prims, res=0.06, margin=0.3)
+    for rad in (inflate_radius, 0.16, 0.08):
+        blocked = grid.inflated(rad)
+        s_xy = _snap_to_free(grid, blocked, start_xy)
+        g_xy = _snap_to_free(grid, blocked, goal_xy)
+        res = grid.shortest_path(blocked, s_xy, g_xy)
+        if res is not None and res.get('smooth_path'):
+            return [(float(p[0]), float(p[1])) for p in res['smooth_path']]
+    return None
+

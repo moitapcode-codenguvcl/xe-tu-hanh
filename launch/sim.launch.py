@@ -35,6 +35,7 @@ def _launch_setup(context, *args, **kwargs):
 
     gui_str = LaunchConfiguration('gui').perform(context).lower()
     rviz_str = LaunchConfiguration('rviz').perform(context).lower()
+    panel_str = LaunchConfiguration('panel').perform(context).lower()
     avoid_str = LaunchConfiguration('avoid').perform(context).lower()
     cnn_str = LaunchConfiguration('cnn').perform(context).lower()
     slam_str = LaunchConfiguration('slam').perform(context).lower()
@@ -53,6 +54,7 @@ def _launch_setup(context, *args, **kwargs):
 
     gui = gui_str in ('true', '1', 'yes')
     use_rviz = rviz_str in ('true', '1', 'yes')
+    use_panel = panel_str in ('true', '1', 'yes')
     use_avoid = avoid_str in ('true', '1', 'yes')
     use_cnn = cnn_str in ('true', '1', 'yes')
     use_slam = slam_str in ('true', '1', 'yes')
@@ -352,6 +354,17 @@ def _launch_setup(context, *args, **kwargs):
         )
         actions.append(rviz_node)
 
+    # 8b. Interactive 2D Control Panel GUI (enabled when panel:=true)
+    if use_panel:
+        panel_node = Node(
+            package='xe_tu_hanh',
+            executable='control_panel',
+            name='control_panel',
+            output='screen',
+            parameters=[{'use_sim_time': use_sim_time}],
+        )
+        actions.append(panel_node)
+
     # 9. Node A: Autonomous Obstacle Avoidance (enabled when avoid:=true)
     if use_avoid:
         avoid_node = Node(
@@ -507,6 +520,11 @@ def generate_launch_description():
             'rviz',
             default_value='true',
             description='Launch RViz2 window if true',
+        ),
+        DeclareLaunchArgument(
+            'panel',
+            default_value='false',
+            description='Launch interactive 2D Control Panel GUI (Tkinter) if true',
         ),
         DeclareLaunchArgument(
             'avoid',

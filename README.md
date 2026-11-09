@@ -4,7 +4,7 @@ Gói mô phỏng và điều khiển xe tự hành 4 bánh vi sai trên nền **
 - **Node A (`avoid_obstacle`)**: Máy trạng thái né vật cản chủ động (FORWARD / TURN / RECOVER) kết hợp chống đi lòng vòng (`anti-looping`), dẫn đường BFS mê cung về đích (`/goal`) và watchdog an toàn khi mất `/scan`.
 - **Node B (`classify_obstacle`)**: Mạng PyTorch CPU CNN 5 lớp (`none`, `box`, `cylinder`, `person`, `vehicle`) điều chỉnh khoảng cách giảm tốc và né theo ngữ nghĩa vật cản.
 - **Node C (`slam_toolbox`)**: Dựng bản đồ 2D OccupancyGrid thời gian thực (`online_async`) và đóng vòng lặp (`loop closure`).
-- **Node phụ trợ (`goal_manager`)**: Quản lý tọa độ xuất phát / đích (`world <-> map`) và nhận đích trực tiếp từ công cụ **"2D Goal Pose"** trên RViz2.
+- **Node phụ trợ (`goal_manager` & `control_panel`)**: Tự động tính và vẽ đường đi ngắn nhất (`/planned_path`) từ điểm đầu tới đích trên cả mê cung (`maze`) và phòng (`room`), kèm **Bảng Điều Khiển GUI (`control_panel`)** cho phép click chuột chọn đích mới, tính lại đường đi (`Replan`), tạm dừng hoặc `Reset` xe ngay khi đang chạy.
 
 ---
 
@@ -61,18 +61,19 @@ xe_tu_hanh/
 ├── launch/
 │   └── sim.launch.py             # Launch file hợp nhất cho toàn bộ hệ thống
 ├── models/
-│   ├── cnn/                      # Trọng số mạng obstacle_cnn.pt (895 KB) & metadata JSON
+│   ├── cnn/                      # Trọng số mạng obstacle_cnn.pt (~2.0 MB) & metadata JSON
 │   └── xe_tu_hanh/               # Mô hình vật lý SDF của robot 4 bánh
 ├── scripts/                      # Script kiểm thử tự động & lưu bản đồ (save_map.sh, run_*_test.py)
 ├── worlds/
 │   └── room.sdf                  # File SDF thế giới được sinh tự động theo seed / layout
 └── xe_tu_hanh/
-    ├── avoid_obstacle.py         # Node A: Máy trạng thái né vật cản + chống lặp + dẫn đường mê cung
+    ├── avoid_obstacle.py         # Node A: Bám đường ngắn nhất + né vật cản FSM + dừng tại đích
     ├── classify_obstacle.py      # Node B: Phân loại vật cản 5 lớp bằng PyTorch CPU CNN
+    ├── control_panel.py          # Bảng điều khiển GUI 2D (chọn đích, Replan, Pause, Reset xe)
     ├── gen_world.py              # Bộ sinh thế giới SDF xác định theo seed
-    ├── goal_manager.py           # Quản lý điểm xuất phát/đích và tương tác RViz2 2D Goal Pose
+    ├── goal_manager.py           # Quản lý start/goal, tính đường ngắn nhất (/planned_path)
     ├── maze_world.py             # Bộ sinh mê cung DFS + vòng lặp + vật cản hành lang
-    └── world_geometry.py         # Hàm hình học dùng chung (SDF parser, Dijkstra, góc/quaternion)
+    └── world_geometry.py         # Hàm hình học & quy hoạch đường đi (BFS, Dijkstra, SDF parser)
 ```
 
 ### Sơ đồ luồng dữ liệu ROS 2
@@ -84,7 +85,7 @@ xe_tu_hanh/
                 ──► /odom (50 Hz) ──────────┼──► [Node C: slam_toolbox]   ──► /map & TF (map->odom)
                 ──► /camera/image_raw ──────┼──► [Node B: classify_obstacle] ──► /obstacle_class ──► [Node A]
                 ──► /imu (100 Hz)           │
-[RViz2 2D Goal] ──► /goal_pose ──► [goal_manager] ──► /goal & /goal_markers ──► [Node A]
+[Bảng Điều Khiển / RViz2] ──► /goal_pose & /control_cmd ──► [goal_manager] ──► /goal & /planned_path ──► [Node A]
 ```
 
 ---
@@ -155,5 +156,39 @@ ros2 launch xe_tu_hanh sim.launch.py \
 | `obstacles` | `0` | Số vật cản đặt dọc hành lang mê cung (chừa hành lang lách qua `>= 0.85 m`). |
 | `obstacle_seed` | `0` | Seed ngẫu nhiên cho loại và vị trí vật cản trong mê cung. |
 | `avoid`, `cnn`, `slam` | `false` | Bật/tắt Node A (`avoid_obstacle`), Node B (`classify_obstacle`), Node C (`slam_toolbox`). |
-| `gui`, `rviz` | `false`, `true` | Bật cửa sổ Gazebo GUI (`gui:=true`) và RViz2 (`rviz:=true`). |
+| `gui`, `rviz`, `panel` | `false`, `true`, `false` | Bật cửa sổ Gazebo GUI (`gui:=true`), RViz2 (`rviz:=true`), và Bảng điều khiển 2D (`panel:=true`). |
 | `rtf` | `1.0` | Hệ số tốc độ mô phỏng `real_time_factor` của Gazebo. |
+
+---
+
+## 6. Bảng Điều Khiển Trực Quan (`control_panel`) & Kịch Bản Demo Khi Báo Cáo
+
+### 6.1. Khởi chạy toàn hệ thống kèm Bảng Điều Khiển (1 lệnh duy nhất)
+```bash
+ros2 launch xe_tu_hanh sim.launch.py \
+  layout:=maze seed:=0 \
+  start_cell:="0,0" goal_cell:="5,5" \
+  obstacles:=4 obstacle_seed:=3 \
+  avoid:=true cnn:=true slam:=true panel:=true
+```
+
+### 6.2. Các thao tác trực tiếp trên Bảng Điều Khiển (`control_panel`)
+1. **Chọn Điểm Đến (Goal) mới**:
+   - **Click chuột trái** vào bất kỳ ô nào trên sơ đồ 2D (hoặc chọn ô `r,c` từ danh sách / nhập tọa độ `X, Y` rồi bấm **"🚀 Đi tới Đích đã chọn"**).
+   - Hệ thống tự động vẽ lại đường ngắn nhất màu xanh lá (`/planned_path`) trên cả Bảng điều khiển lẫn RViz2 và xe lập tức di chuyển tới đích mới (kể cả khi đang dừng ở đích cũ `GOAL_REACHED`).
+2. **Tính lại đường đi mới (`🔄 Tính lại đường đi mới - Replan`)**:
+   - Tính lại đường ngắn nhất xuất phát từ vị trí hiện tại của xe tới đích và đặt lại bộ đếm hiệu suất quãng đường.
+3. **Reset xe về Điểm Đầu (`⏮ Reset xe về Điểm Đầu` hoặc Click chuột phải lên bản đồ)**:
+   - Dịch chuyển xe trong Gazebo về vị trí xuất phát ban đầu (hoặc tới ô vừa click chuột phải), xóa trạng thái cũ và tính lại đường đi mà **không cần tắt/mở lại `ros2 launch`**.
+4. **Tạm dừng / Tiếp tục (`⏸ Tạm dừng xe`)** & **Lưu bản đồ SLAM (`💾 Lưu bản đồ SLAM`)**.
+
+### 6.3. Kiểm thử tự động nhanh (< 30 giây)
+```bash
+# 1. Unit test thuật toán tìm đường ngắn nhất (Maze BFS + Room Dijkstra) — chạy ~0.6 giây
+python3 -m pytest src/xe_tu_hanh/test/test_planner.py -q
+
+# 2. Kiểm thử mô phỏng đi tới đích & đổi đích động giữa chừng — chạy ~25 giây
+python3 src/xe_tu_hanh/scripts/run_goal_test.py \
+  --seed 0 --start-cell 0,0 --goal-cell 2,1 --dynamic-goal-cell 1,2 --rtf 2.0
+```
+

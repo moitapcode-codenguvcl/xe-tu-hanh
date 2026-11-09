@@ -35,15 +35,17 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped, Twist
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 import tf2_ros
-from xe_tu_hanh.world_geometry import normalize_angle, quat_to_yaw
+from xe_tu_hanh.world_geometry import (
+    nearest_cell, normalize_angle, path_length, plan_cell_path, polyline_length, quat_to_yaw,
+)
 
 
 VALID_LABELS = {'none', 'box', 'cylinder', 'person', 'vehicle'}
@@ -167,6 +169,16 @@ class AvoidObstacleNode(Node):
         self.goal_world_xy: Optional[Tuple[float, float]] = None
         self.maze_visited_rc: Set[str] = set()
         self.target_turn_yaw: Optional[float] = None
+
+        # Go-to-goal (shortest route) mode: follow the BFS route to /goal, stop when arrived
+        self.declare_parameter('follow_path', True)
+        self.declare_parameter('goal_tolerance', 0.30)
+        self.goal_reached: bool = False
+        self.paused: bool = False
+        self.travel_m: float = 0.0
+        self.last_travel_xy: Optional[Tuple[float, float]] = None
+        self.optimal_len_m: Optional[float] = None
+        self.planned_world_pts: List[Tuple[float, float]] = []
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self, spin_thread=False)
 
@@ -179,6 +191,11 @@ class AvoidObstacleNode(Node):
         # Publishers & Subscribers
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.state_pub = self.create_publisher(String, '/avoid_state', 10)
+        self.goal_reached_pub = self.create_publisher(
+            Bool, '/goal_reached',
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                       reliability=ReliabilityPolicy.RELIABLE),
+        )
 
         latched_qos = QoSProfile(
             depth=1,
@@ -189,6 +206,8 @@ class AvoidObstacleNode(Node):
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.on_odom, 10)
         self.class_sub = self.create_subscription(String, '/obstacle_class', self.on_obstacle_class, 10)
         self.goal_sub = self.create_subscription(PoseStamped, '/goal', self.on_goal, latched_qos)
+        self.path_sub = self.create_subscription(Path, '/planned_path', self.on_planned_path, latched_qos)
+        self.ctrl_sub = self.create_subscription(String, '/control_cmd', self.on_control_cmd, 10)
 
         watchdog_rate = max(5.0, float(self.get_parameter('watchdog_rate_hz').value))
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
@@ -262,16 +281,104 @@ class AvoidObstacleNode(Node):
         except Exception:
             pass
 
+    def _reset_leg_tracking(self, reason: str) -> None:
+        was_reached = self.goal_reached
+        self.goal_reached = False
+        self.paused = False
+        self.travel_m = 0.0
+        self.last_travel_xy = None
+        self.optimal_len_m = None
+        self.target_turn_yaw = None
+        self.odom_history.clear()
+        if was_reached:
+            self.goal_reached_pub.publish(Bool(data=False))
+        if self.state != 'FORWARD':
+            self._transition_to('FORWARD', self._now_sec(), reason)
+
     def on_goal(self, msg: PoseStamped) -> None:
         self._ensure_maze_graph()
         gx = float(msg.pose.position.x)
         gy = float(msg.pose.position.y)
         frame = (msg.header.frame_id or 'map').strip()
         if frame == 'world':
-            self.goal_world_xy = (gx, gy)
+            new_xy = (gx, gy)
         else:
             wx, wy, _ = self._odom_to_world(gx, gy, 0.0)
-            self.goal_world_xy = (wx, wy)
+            new_xy = (wx, wy)
+        changed = (
+            self.goal_world_xy is None
+            or math.hypot(new_xy[0] - self.goal_world_xy[0], new_xy[1] - self.goal_world_xy[1]) > 0.05
+        )
+        self.goal_world_xy = new_xy
+        if changed or self.goal_reached:
+            self._reset_leg_tracking(f'new goal ({new_xy[0]:.2f}, {new_xy[1]:.2f})')
+
+    def on_planned_path(self, msg: Path) -> None:
+        self._ensure_maze_graph()
+        frame = (msg.header.frame_id or 'map').strip()
+        pts: List[Tuple[float, float]] = []
+        for ps in msg.poses:
+            px = float(ps.pose.position.x)
+            py = float(ps.pose.position.y)
+            if frame == 'world':
+                pts.append((px, py))
+            else:
+                wx, wy, _ = self._odom_to_world(px, py, 0.0)
+                pts.append((wx, wy))
+        self.planned_world_pts = pts
+        if len(pts) >= 2 and self.optimal_len_m is None and not self.maze_cells_xy:
+            self.optimal_len_m = polyline_length(pts)
+
+    def on_control_cmd(self, msg: String) -> None:
+        try:
+            payload = json.loads(msg.data)
+        except Exception:
+            payload = {'action': msg.data.strip()}
+        action = str(payload.get('action', '')).lower()
+        if action == 'pause':
+            self.paused = True
+            self.get_logger().info('[CONTROL] Robot paused by user.')
+        elif action == 'resume':
+            self.paused = False
+            self.get_logger().info('[CONTROL] Robot resumed by user.')
+        elif action == 'toggle_pause':
+            self.paused = not self.paused
+            self.get_logger().info(f'[CONTROL] Robot paused={self.paused}')
+        elif action in ('replan', 'reset', 'set_start'):
+            if action in ('reset', 'set_start'):
+                self.maze_visited_rc.clear()
+                self.coarse_visit_counts.clear()
+            self._reset_leg_tracking(f'control_cmd={action}')
+            if self.planned_world_pts and not self.maze_cells_xy:
+                self.optimal_len_m = polyline_length(self.planned_world_pts)
+            elif self.maze_cells_xy and self.goal_world_xy is not None:
+                pose = self._get_world_pose()
+                if pose is not None:
+                    sk = nearest_cell(self.maze_cells_xy, pose[0], pose[1])
+                    gk = nearest_cell(self.maze_cells_xy, self.goal_world_xy[0], self.goal_world_xy[1])
+                    full = plan_cell_path(self.maze_adj, sk, gk)
+                    if full is not None:
+                        self.optimal_len_m = path_length(self.maze_cells_xy, full)
+
+    def _room_path_guidance(self) -> Optional[float]:
+        """Lookahead heading (world yaw) along planned_world_pts or toward goal_world_xy in room mode."""
+        if not bool(self.get_parameter('follow_path').value) or self.goal_world_xy is None:
+            return None
+        pose = self._get_world_pose()
+        if pose is None:
+            return None
+        wx, wy, _ = pose
+        pts = self.planned_world_pts
+        if len(pts) >= 2:
+            closest_idx = min(range(len(pts)), key=lambda i: math.hypot(wx - pts[i][0], wy - pts[i][1]))
+            target = pts[-1]
+            for j in range(closest_idx, len(pts)):
+                if math.hypot(pts[j][0] - wx, pts[j][1] - wy) >= 0.45:
+                    target = pts[j]
+                    break
+            return math.atan2(target[1] - wy, target[0] - wx)
+        gx, gy = self.goal_world_xy
+        return math.atan2(gy - wy, gx - wx)
 
     def _odom_to_world(self, ox: float, oy: float, oyaw: float) -> Tuple[float, float, float]:
         sx, sy, syaw = self.maze_start_pose
@@ -320,8 +427,27 @@ class AvoidObstacleNode(Node):
                 best_k = k
         if best_k is None:
             return None
+
+        # Go-to-goal mode: steer along the shortest cell route to the goal (re-planned from the
+        # current cell every call, so after dodging an obstacle the car simply rejoins the route).
+        if bool(self.get_parameter('follow_path').value) and self.goal_world_xy is not None:
+            gx, gy = self.goal_world_xy
+            goal_k = nearest_cell(self.maze_cells_xy, gx, gy)
+            if self.optimal_len_m is None:
+                full = plan_cell_path(self.maze_adj, best_k, goal_k)
+                if full is not None:
+                    self.optimal_len_m = path_length(self.maze_cells_xy, full)
+            route = plan_cell_path(self.maze_adj, best_k, goal_k)
+            if route is not None and len(route) >= 2:
+                cx, cy = self.maze_cells_xy[best_k]
+                nx, ny = self.maze_cells_xy[route[1]]
+                return math.atan2(ny - cy, nx - cx), best_d, route[1]
+            if route is not None:  # already inside the goal cell: aim straight at the goal point
+                return math.atan2(gy - wy, gx - wx), best_d, goal_k
+
         if best_d <= 0.34:
             self.maze_visited_rc.add(best_k)
+
             if len(self.maze_visited_rc) >= len(self.maze_cells_xy):
                 # If a goal is known, keep all cells visited except goal cell so BFS heads straight to goal
                 goal_k = None
@@ -369,6 +495,26 @@ class AvoidObstacleNode(Node):
         wpose = self._get_world_pose()
         wx, wy, wyaw = wpose if wpose is not None else (x, y, yaw)
         self.odom_history.append((t, wx, wy, wyaw))
+
+        # Travelled distance + goal arrival check
+        if self.last_travel_xy is not None:
+            self.travel_m += math.hypot(wx - self.last_travel_xy[0], wy - self.last_travel_xy[1])
+        self.last_travel_xy = (wx, wy)
+        if (
+            not self.goal_reached
+            and self.goal_world_xy is not None
+            and bool(self.get_parameter('follow_path').value)
+            and math.hypot(wx - self.goal_world_xy[0], wy - self.goal_world_xy[1])
+            <= float(self.get_parameter('goal_tolerance').value)
+        ):
+            self.goal_reached = True
+            self.goal_reached_pub.publish(Bool(data=True))
+            opt = self.optimal_len_m
+            eff = f'{opt / self.travel_m:.2f}' if (opt and self.travel_m > 0.0) else 'n/a'
+            self.get_logger().info(
+                f'[GOAL_REACHED] t={t:.1f}s travelled={self.travel_m:.2f}m '
+                f'optimal={opt if opt is None else round(opt, 2)}m efficiency={eff}'
+            )
         pitch = max(0.5, float(self.get_parameter('maze_cell_pitch').value))
         cell = (int(round(wx / pitch)), int(round(wy / pitch)))
         if cell != self.current_coarse_cell:
@@ -704,6 +850,20 @@ class AvoidObstacleNode(Node):
         self.last_scan_sim_time = now_sec
         self.last_scan_wall_time = time.monotonic()
 
+        if self.paused:
+            self.prev_cmd_lin = 0.0
+            self.prev_cmd_ang = 0.0
+            self.cmd_pub.publish(Twist())
+            self.state_pub.publish(String(data='PAUSED'))
+            return
+
+        if self.goal_reached:
+            self.prev_cmd_lin = 0.0
+            self.prev_cmd_ang = 0.0
+            self.cmd_pub.publish(Twist())
+            self.state_pub.publish(String(data='GOAL_REACHED'))
+            return
+
         if self.state_enter_time is None:
             self.state_enter_time = now_sec
 
@@ -881,6 +1041,11 @@ class AvoidObstacleNode(Node):
                         if left_dist < side_repel_dist or right_dist < side_repel_dist:
                             diff = left_dist - right_dist
                             steer = max(-0.7, min(0.7, side_repel_gain * diff))
+                        room_yaw = self._room_path_guidance()
+                        pose_r = self._get_world_pose() if room_yaw is not None else None
+                        if room_yaw is not None and pose_r is not None and min(left_dist, right_dist) >= 0.28:
+                            yaw_err = self._norm_ang(room_yaw - pose_r[2])
+                            steer = max(-0.85, min(0.85, steer + 0.65 * yaw_err))
                     target_ang = steer
 
         if self.state == 'TURN':

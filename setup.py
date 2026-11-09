@@ -38,6 +38,7 @@ setup(
         'console_scripts': [
             'avoid_obstacle = xe_tu_hanh.avoid_obstacle:main',
             'classify_obstacle = xe_tu_hanh.classify_obstacle:main',
+            'control_panel = xe_tu_hanh.control_panel:main',
             'gen_world = xe_tu_hanh.gen_world:main',
             'goal_manager = xe_tu_hanh.goal_manager:main',
         ],
