@@ -2,11 +2,21 @@
 """Compact geometry and cell-graph helpers shared across city demo nodes and tests."""
 
 from collections import deque
+import json
 import math
+import os
 from typing import Dict, List, Optional, Sequence, Tuple
 import xml.etree.ElementTree as ET
 
 _TWO_PI = 2.0 * math.pi
+
+
+def load_city_info() -> Dict:
+    """Load `maps/current_scenario_info.json` from the installed `xe_tu_hanh` share directory."""
+    from ament_index_python.packages import get_package_share_directory
+    path = os.path.join(get_package_share_directory('xe_tu_hanh'), 'maps', 'current_scenario_info.json')
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
 
 
 def normalize_angle(a: float) -> float:

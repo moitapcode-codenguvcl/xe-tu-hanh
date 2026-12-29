@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""City control panel (Tkinter) with layered canvas rendering."""
+"""City control panel (Tkinter) with 30 FPS in-place canvas updates & demo presets."""
 
 import json
 import math
@@ -15,8 +15,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
-import tf2_ros
-from xe_tu_hanh.world_geometry import parse_sdf_primitives, quat_to_yaw, yaw_to_quat
+from xe_tu_hanh.world_geometry import load_city_info, parse_sdf_primitives, quat_to_yaw, yaw_to_quat
 
 try:
     from gz.msgs.boolean_pb2 import Boolean
@@ -29,11 +28,12 @@ except Exception:
 CAT_COLOR = {'hospital': '#ef4444', 'school': '#facc15', 'work': '#3b82f6', 'home': '#22c55e'}
 CAT_ICON = {'hospital': '+', 'school': 'T', 'work': 'W', 'home': 'H'}
 MODE_LABEL = {'normal': 'Thường', 'priority': 'Ưu tiên', 'emergency': 'Khẩn cấp'}
+CNN_LABEL = {'none': 'Trống', 'box': 'Hộp', 'cylinder': 'Trụ', 'person': 'Người', 'vehicle': 'Xe'}
 BG, CARD, FG, MUTED = '#0f172a', '#1e293b', '#f8fafc', '#94a3b8'
 
 
 class PanelNode(Node):
-    """ROS side: robot pose, trip state, commands."""
+    """ROS side: robot pose, trip state, CNN class, commands."""
 
     def __init__(self) -> None:
         super().__init__('control_panel')
@@ -43,14 +43,13 @@ class PanelNode(Node):
         self.pub_cmd_vel = self.create_publisher(Twist, '/cmd_vel', 10)
         self.create_subscription(String, '/trip_state', self._on_trip, latched)
         self.create_subscription(String, '/avoid_state', self._on_state, 10)
+        self.create_subscription(String, '/obstacle_class', self._on_cnn, 10)
         self.create_subscription(TFMessage, '/world/dynamic_pose', self._on_dynamic_pose, 10)
-        self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self, spin_thread=False)
         self.gz_node = gz.transport.Node() if HAS_GZ_TRANSPORT else None
 
         self.trip: Dict = {'mode': 'normal', 'order': [], 'next': None, 'stops': {}, 'path': []}
         self.trip_ver = 0
-        self.avoid_state = '-'
+        self.avoid_state, self.cnn_text = '-', 'Trống'
         self.paused = False
         self.pois: List[Dict] = []
         self.pois_by_id: Dict[str, Dict] = {}
@@ -65,15 +64,14 @@ class PanelNode(Node):
 
     def _load_city(self) -> None:
         try:
-            share = get_package_share_directory('xe_tu_hanh')
-            with open(os.path.join(share, 'maps', 'current_scenario_info.json'), 'r', encoding='utf-8') as f:
-                info = json.load(f)
+            info = load_city_info()
             self.pois = info.get('pois', [])
             self.pois_by_id = {p['id']: p for p in self.pois}
             self.obstacles = info.get('obstacles', [])
             sp = info['start_pose']
             self.start_pose = (float(sp['x']), float(sp['y']), float(sp['yaw']))
             self.pose = self.start_pose
+            share = get_package_share_directory('xe_tu_hanh')
             with open(os.path.join(share, 'worlds', 'room.sdf'), 'r', encoding='utf-8') as f:
                 self.prims = [
                     p for p in parse_sdf_primitives(f.read())
@@ -94,6 +92,18 @@ class PanelNode(Node):
     def _on_state(self, msg: String) -> None:
         self.avoid_state = msg.data.strip()
 
+    def _on_cnn(self, msg: String) -> None:
+        if ':' not in msg.data:
+            return
+        lbl, conf_s = msg.data.strip().split(':', 1)
+        lbl = lbl.strip().lower()
+        name = CNN_LABEL.get(lbl, lbl)
+        try:
+            conf = int(round(float(conf_s) * 100))
+            self.cnn_text = name if lbl == 'none' else f'{name} ({conf}%)'
+        except ValueError:
+            self.cnn_text = name
+
     def _on_dynamic_pose(self, msg: TFMessage) -> None:
         if msg.transforms and time.monotonic() >= self.hold_until:
             tr = msg.transforms[0].transform
@@ -104,19 +114,11 @@ class PanelNode(Node):
     def update_pose(self) -> None:
         if self.gz_pose is not None and time.monotonic() >= self.hold_until:
             self.pose = self.gz_pose
-        elif self.gz_pose is None:
-            try:
-                t = self.tf_buffer.lookup_transform('world', 'base_link', rclpy.time.Time())
-                q = t.transform.rotation
-                self.pose = (float(t.transform.translation.x), float(t.transform.translation.y),
-                             quat_to_yaw(q.x, q.y, q.z, q.w))
-            except Exception:
-                pass
         x, y, _ = self.pose
         if not self.trail or (x - self.trail[-1][0]) ** 2 + (y - self.trail[-1][1]) ** 2 > 0.01:
             self.trail.append((x, y))
-            if len(self.trail) > 800:
-                self.trail = self.trail[-800:]
+            if len(self.trail) > 600:
+                self.trail = self.trail[-600:]
 
     def cmd(self, action: str, **kw) -> None:
         self.pub_ctrl.publish(String(data=json.dumps({'action': action, **kw}, separators=(',', ':'))))
@@ -155,15 +157,13 @@ class PanelGUI:
         self.root.title('Xe tự hành — Thành phố')
         self.root.configure(bg=BG)
         self.root.geometry('1180x760')
-        self.scale = 0.0
-        self.ox = self.oy = 0.0
+        self.scale = self.ox = self.oy = 0.0
         self.drag: Optional[Tuple[int, int]] = None
         self.rows_key = ''
-        self._last_view = None
+        self._last_view = self._last_dyn = self._last_paused = None
         self._last_trip_ver = -1
-        self._last_dyn = None
         self._last_info = ''
-        self._last_paused: Optional[bool] = None
+        self._dyn_ids: Optional[Tuple[int, int, int]] = None
 
         self.mode_var = tk.StringVar(value='normal')
         self.speed_var = tk.StringVar(value='1.0')
@@ -186,14 +186,24 @@ class PanelGUI:
                            command=self._on_mode, bg='#334155', fg=FG, selectcolor='#0284c7',
                            activebackground='#475569', relief=tk.FLAT, padx=8, pady=4).pack(
                 side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
         tk.Label(card, text='TỐC ĐỘ XE', bg=CARD, fg='#38bdf8', font=('Segoe UI', 9, 'bold')).pack(anchor='w')
         spd_row = tk.Frame(card, bg=CARD)
-        spd_row.pack(fill=tk.X, pady=(2, 0))
+        spd_row.pack(fill=tk.X, pady=(2, 6))
         for val, txt in (('0.7', 'Vừa (0.7x)'), ('1.0', 'Nhanh (1x)'), ('1.4', 'Rất nhanh (1.4x)')):
             tk.Radiobutton(spd_row, text=txt, value=val, variable=self.speed_var, indicatoron=False,
                            command=self._on_speed, bg='#334155', fg=FG, selectcolor='#059669',
                            activebackground='#475569', relief=tk.FLAT, padx=6, pady=3).pack(
                 side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+        preset_row = tk.Frame(card, bg=CARD)
+        preset_row.pack(fill=tk.X)
+        self._btn(preset_row, 'Demo 4 điểm', '#0369a1',
+                  lambda: self._preset(['cl3', 'bv1', 'th2', 'nd6'], 'priority', 'Đã bật kịch bản Demo 4 điểm (Ưu tiên).'))
+        self._btn(preset_row, 'Khẩn cấp BV', '#b91c1c',
+                  lambda: self._preset(['cl1', 'nd1', 'bv2'], 'emergency', 'Đã bật kịch bản Khẩn cấp BV.'))
+        self._btn(preset_row, 'Vừa bản đồ', '#334155', self._refit)
+
         self.lbl_info = tk.Label(right, text='', bg=BG, fg=FG, anchor='w', justify=tk.LEFT)
         self.lbl_info.pack(fill=tk.X, pady=4)
         self.list_frame = tk.Frame(right, bg=CARD, padx=6, pady=6)
@@ -213,14 +223,22 @@ class PanelGUI:
             c.bind(b, lambda e: setattr(self, 'drag', (e.x, e.y)))
         for b in ('<B2-Motion>', '<B3-Motion>'):
             c.bind(b, self._on_drag)
-        self.root.after(50, self._tick)
+        self.root.after(33, self._tick)
 
     @staticmethod
     def _btn(parent: tk.Widget, text: str, bg: str, cmd) -> tk.Button:
-        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg='#fff', relief=tk.FLAT, pady=5,
+        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg='#fff', relief=tk.FLAT, pady=4,
                       font=('Segoe UI', 9, 'bold'))
         b.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
         return b
+
+    def _preset(self, ids: List[str], mode: str, msg: str) -> None:
+        self.node.cmd('set_stops', ids=ids, mode=mode)
+        self.status.set(msg)
+
+    def _refit(self) -> None:
+        self._fit(self.canvas.winfo_width(), self.canvas.winfo_height())
+        self._last_view = None
 
     def _fit(self, w: int, h: int) -> None:
         if self.node.prims:
@@ -262,13 +280,11 @@ class PanelGUI:
         if best and (best['x'] - wx) ** 2 + (best['y'] - wy) ** 2 <= 1.0:
             self.node.cmd('toggle_stop', id=best['id'])
             on = best['id'] not in self.node.trip['stops']
-            note = ' (Xe đang tạm dừng — bấm Tiếp tục để chạy)' if self.node.paused else ''
-            self.status.set(f"{'Chọn' if on else 'Bỏ chọn'} {best['name']} — đã tính lại lộ trình{note}")
+            self.status.set(f"{'Chọn' if on else 'Bỏ chọn'} {best['name']} — đã tính lại lộ trình")
 
     def _on_mode(self) -> None:
         self.node.cmd('set_mode', mode=self.mode_var.get())
-        note = ' (Xe đang tạm dừng — bấm Tiếp tục để chạy)' if self.node.paused else ''
-        self.status.set(f'Chế độ: {MODE_LABEL[self.mode_var.get()]}{note}')
+        self.status.set(f'Chế độ: {MODE_LABEL[self.mode_var.get()]}')
 
     def _on_speed(self) -> None:
         sc = float(self.speed_var.get())
@@ -278,36 +294,28 @@ class PanelGUI:
     def _on_pause(self) -> None:
         self.node.set_paused(not self.node.paused)
         self._sync_pause_btn()
-        self.status.set(
-            'Đã tạm dừng xe — mọi thao tác chỉ tính lại lộ trình, bấm Tiếp tục khi muốn xe chạy.'
-            if self.node.paused else 'Xe tiếp tục di chuyển theo lộ trình.'
-        )
+        self.status.set('Đã tạm dừng xe.' if self.node.paused else 'Xe tiếp tục di chuyển.')
 
     def _sync_pause_btn(self) -> None:
         if self.node.paused == self._last_paused:
             return
         self._last_paused = self.node.paused
-        if self.node.paused:
-            self.btn_pause.configure(text='Tiếp tục', bg='#16a34a')
-        else:
-            self.btn_pause.configure(text='Tạm dừng', bg='#d97706')
+        self.btn_pause.configure(text='Tiếp tục' if self.node.paused else 'Tạm dừng',
+                                 bg='#16a34a' if self.node.paused else '#d97706')
 
     def _on_reset(self) -> None:
         self.node.reset_robot()
         self._sync_pause_btn()
         self._last_dyn = None
-        note = ' (Xe vẫn đang tạm dừng — bấm Tiếp tục để chạy)' if self.node.paused else ''
-        self.status.set(f'Đã đưa xe về điểm xuất phát.{note}')
+        self.status.set('Đã đưa xe về điểm xuất phát.')
 
-    # ------------------------------------------------------------ layered drawing
     def _draw_static(self, hw: float, hh: float) -> None:
         c, n = self.canvas, self.node
         c.delete('static')
         for p in n.prims:
             hx, hy, cs, sn = p['sx'] / 2, p['sy'] / 2, math.cos(p['yaw']), math.sin(p['yaw'])
-            pts = []
-            for lx, ly in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
-                pts.extend(self._w2c(p['x'] + lx * cs - ly * sn, p['y'] + lx * sn + ly * cs, hw, hh))
+            pts = [v for lx, ly in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy))
+                   for v in self._w2c(p['x'] + lx * cs - ly * sn, p['y'] + lx * sn + ly * cs, hw, hh)]
             wall = p.get('link', '').startswith('wall') or p['sx'] < 0.5 or p['sy'] < 0.5
             c.create_polygon(*pts, fill='#334155' if wall else '#475569', outline='#64748b', tags='static')
         for ob in n.obstacles:
@@ -341,8 +349,7 @@ class PanelGUI:
         for p in n.pois:
             x, y = self._w2c(p['x'], p['y'], hw, hh)
             pid = p['id']
-            sel = pid in stops
-            col = CAT_COLOR[p['category']]
+            sel, col = pid in stops, CAT_COLOR[p['category']]
             c.create_oval(x - r, y - r, x + r, y + r, fill=col if sel else '#0f172a',
                           outline=col, width=3 if sel else 2, tags='trip')
             c.create_text(x, y, text=str(order_idx[pid]) if (sel and pid in order_idx) else CAT_ICON[p['category']],
@@ -353,15 +360,21 @@ class PanelGUI:
 
     def _draw_dynamic(self, hw: float, hh: float) -> None:
         c, n = self.canvas, self.node
-        c.delete('dyn')
-        if len(n.trail) >= 2:
-            c.create_line(*[v for pt in n.trail for v in self._w2c(pt[0], pt[1], hw, hh)],
-                          fill='#38bdf8', width=2, tags='dyn')
         rx, ry, ryaw = n.pose
         px, py = self._w2c(rx, ry, hw, hh)
-        c.create_oval(px - 7, py - 7, px + 7, py + 7, fill='#0284c7', outline='#e0f2fe', width=2, tags='dyn')
         tx, ty = self._w2c(rx + 0.6 * math.cos(ryaw), ry + 0.6 * math.sin(ryaw), hw, hh)
-        c.create_line(px, py, tx, ty, fill='#e0f2fe', width=3, arrow=tk.LAST, tags='dyn')
+        trail_pts = ([v for pt in n.trail for v in self._w2c(pt[0], pt[1], hw, hh)]
+                     if len(n.trail) >= 2 else [px, py, px, py])
+        if self._dyn_ids is None:
+            lid = c.create_line(*trail_pts, fill='#38bdf8', width=2, tags='dyn')
+            oid = c.create_oval(px - 7, py - 7, px + 7, py + 7, fill='#0284c7', outline='#e0f2fe', width=2, tags='dyn')
+            aid = c.create_line(px, py, tx, ty, fill='#e0f2fe', width=3, arrow=tk.LAST, tags='dyn')
+            self._dyn_ids = (lid, oid, aid)
+        else:
+            lid, oid, aid = self._dyn_ids
+            c.coords(lid, *trail_pts)
+            c.coords(oid, px - 7, py - 7, px + 7, py + 7)
+            c.coords(aid, px, py, tx, ty)
 
     def _refresh_rows(self) -> None:
         trip = self.node.trip
@@ -372,12 +385,11 @@ class PanelGUI:
         self.mode_var.set(trip.get('mode', 'normal'))
         for w in self.list_frame.winfo_children():
             w.destroy()
-        pois = self.node.pois_by_id
         order = trip.get('order', [])
         if not order:
             tk.Label(self.list_frame, text='Chưa chọn điểm nào', bg=CARD, fg=MUTED).pack(anchor='w')
         for i, sid in enumerate(order, start=1):
-            p, st = pois[sid], trip['stops'].get(sid, {'level': 0})
+            p, st = self.node.pois_by_id[sid], trip['stops'].get(sid, {'level': 0})
             row = tk.Frame(self.list_frame, bg=CARD)
             row.pack(fill=tk.X, pady=1)
             tk.Label(row, text=f"{i}. {p['name']}", bg=CARD, fg=CAT_COLOR[p['category']], width=16,
@@ -405,7 +417,8 @@ class PanelGUI:
             if view_changed:
                 self._last_view = view
                 self._draw_static(hw, hh)
-            if view_changed or self.node.trip_ver != self._last_trip_ver:
+            trip_changed = view_changed or self.node.trip_ver != self._last_trip_ver
+            if trip_changed:
                 self._last_trip_ver = self.node.trip_ver
                 self._draw_trip(hw, hh)
             rx, ry, ryaw = self.node.pose
@@ -413,7 +426,7 @@ class PanelGUI:
             if view_changed or dyn_key != self._last_dyn:
                 self._last_dyn = dyn_key
                 self._draw_dynamic(hw, hh)
-            if view_changed:
+            if trip_changed:
                 self.canvas.tag_raise('trip')
                 self.canvas.tag_raise('dyn')
         self._refresh_rows()
@@ -425,12 +438,12 @@ class PanelGUI:
         path = t.get('path', [])
         rem_m = sum(math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1])
                     for i in range(len(path) - 1)) if len(path) >= 2 else 0.0
-        info_txt = (f"Chế độ: {MODE_LABEL.get(t.get('mode'), '?')}  |  Còn lại: {len(t.get('order', []))} điểm ({rem_m:.1f}m)\n"
-                    f"Điểm kế tiếp: {nxt}\nTrạng thái xe: {self.node.avoid_state}")
+        info_txt = (f"Chế độ: {MODE_LABEL.get(t.get('mode'), '?')}  |  Còn: {len(t.get('order', []))} điểm ({rem_m:.1f}m)\n"
+                    f"Kế tiếp: {nxt}  |  CNN: {self.node.cnn_text}\nTrạng thái: {self.node.avoid_state}")
         if info_txt != self._last_info:
             self._last_info = info_txt
             self.lbl_info.configure(text=info_txt)
-        self.root.after(60, self._tick)
+        self.root.after(33, self._tick)
 
 
 def main(args: Optional[List[str]] = None) -> None:

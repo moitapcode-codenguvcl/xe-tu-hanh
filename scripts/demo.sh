@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Demo thanh pho (xe_tu_hanh). Dung: demo.sh [1|2]
+# Demo thanh pho (xe_tu_hanh). Dung: [SLAM=1] [RTF=3] demo.sh [1|2]
 #   1 = Gazebo 3D + Bang dieu khien    2 = Khong cua so Gazebo + Bang dieu khien
 set -e
 
@@ -21,10 +21,10 @@ if [ -z "$CHOICE" ]; then
   CHOICE="${CHOICE:-1}"
 fi
 
-for pat in '[g]z-sim' '[g]z sim' '[r]viz2' '[p]arameter_bridge' '[a]void_obstacle' '[c]lassify_obstacle' '[c]ontrol_panel' '[g]oal_manager' '[s]lam_toolbox'; do
+for pat in '[g]z-sim' '[g]z sim' '[p]arameter_bridge' '[a]void_obstacle' '[c]lassify_obstacle' '[c]ontrol_panel' '[g]oal_manager' '[s]lam_toolbox'; do
   pkill -9 -f "$pat" 2>/dev/null || true
 done
-sleep 0.5
+sleep 0.4
 
 case "$CHOICE" in
   1) GUI=true ;;
@@ -34,11 +34,11 @@ esac
 
 LOG="$HOME/.ros/xe_demo.log"
 mkdir -p "$(dirname "$LOG")"
-echo "Dang chay mo phong Xe tu hanh (Ctrl+C de dung)..."
+echo "Dang chay mo phong Xe tu hanh (SLAM=${SLAM:-false}, RTF=${RTF:-2.0})... Ctrl+C de dung."
 
 set +e
-ros2 launch xe_tu_hanh sim.launch.py gui:=$GUI rviz:=false panel:=true \
-  avoid:=true cnn:=true slam:=true rtf:="${RTF:-2.0}" >"$LOG" 2>&1
+ros2 launch xe_tu_hanh sim.launch.py gui:=$GUI panel:=true avoid:=true cnn:=true \
+  slam:="${SLAM:-false}" rtf:="${RTF:-2.0}" >"$LOG" 2>&1
 RC=$?
 set -e
 

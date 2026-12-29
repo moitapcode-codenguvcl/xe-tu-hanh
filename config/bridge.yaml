@@ -1,6 +1,3 @@
-# Bridge gi?a Gazebo Sim (gz.msgs.*) v? ROS 2 (sensor_msgs / geometry_msgs / nav_msgs)
-# T?t c? chi?u ??u x?c ??nh r? r?ng: GZ_TO_ROS ho?c ROS_TO_GZ
-
 - ros_topic_name: "/clock"
   gz_topic_name: "/clock"
   ros_type_name: "rosgraph_msgs/msg/Clock"
@@ -29,12 +26,6 @@
   gz_topic_name: "/scan"
   ros_type_name: "sensor_msgs/msg/LaserScan"
   gz_type_name: "gz.msgs.LaserScan"
-  direction: GZ_TO_ROS
-
-- ros_topic_name: "/imu"
-  gz_topic_name: "/imu"
-  ros_type_name: "sensor_msgs/msg/Imu"
-  gz_type_name: "gz.msgs.IMU"
   direction: GZ_TO_ROS
 
 - ros_topic_name: "/camera/image_raw"

@@ -19,7 +19,6 @@ setup(
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'launch'), files_in('launch/*.py')),
         (os.path.join('share', package_name, 'config'), files_in('config/*')),
-        (os.path.join('share', package_name, 'worlds'), files_in('worlds/*')),
         (os.path.join('share', package_name, 'models', 'xe_tu_hanh'),
             files_in('models/xe_tu_hanh/*')),
         (os.path.join('share', package_name, 'models', 'cnn'),
